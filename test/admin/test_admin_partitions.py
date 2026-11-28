@@ -1,8 +1,10 @@
+import json
 import uuid
 
 import pytest
 
 from kafka.admin import OffsetSpec, KafkaAdminClient
+from kafka.cli.admin import main_parser
 from kafka.errors import (
     InvalidPartitionsError,
     NotLeaderForPartitionError,
@@ -835,3 +837,24 @@ class TestDeleteRecordsMockBroker:
                 admin.delete_records({TopicPartition('topic-a', 0): 100})
         finally:
             admin.close()
+
+
+class TestDeleteRecordsCli:
+    def test_result_is_json_serializable(self, broker, admin):
+        _set_metadata_for_topic(broker, 'topic-a', num_partitions=2)
+        broker.respond(
+            DeleteRecordsRequest,
+            _delete_records_response([
+                ('topic-a', 0, 100, 0),
+                ('topic-a', 1, 200, 0),
+            ]),
+        )
+        args = main_parser().parse_args([
+            'partitions', 'delete-records',
+            '-r', 'topic-a:0:100', '-r', 'topic-a:1:200',
+        ])
+
+        output = json.loads(json.dumps(args.command(admin, args)))
+
+        assert output['topic-a:0']['low_watermark'] == 100
+        assert output['topic-a:1']['low_watermark'] == 200
