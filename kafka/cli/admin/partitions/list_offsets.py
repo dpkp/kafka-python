@@ -1,6 +1,6 @@
 from collections import defaultdict
 
-from kafka.protocol.consumer import OffsetSpec
+from kafka.protocol.consumer import OffsetSpec, OffsetTimestamp
 from kafka.structs import TopicPartition
 
 
@@ -52,13 +52,20 @@ class ListPartitionOffsets:
         tp_offsets = {}
         for entry in partitions:
             topic, partition, spec_str = entry.rsplit(':', 2)
-            spec = OffsetSpec.build_from(spec_str)
+            spec = cls._parse_spec(spec_str)
             for tp in cls._parse_tp(client, topic, partition):
                 if tp in tp_offsets:
                     # Passing multiple specs for a single partition results in an InvalidRequestError
                     raise ValueError('Only one spec allowed per partition')
                 tp_offsets[tp] = spec
         return tp_offsets
+
+    @classmethod
+    def _parse_spec(cls, spec_str):
+        try:
+            return OffsetTimestamp(int(spec_str))
+        except ValueError:
+            return OffsetSpec.build_from(spec_str)
 
     @classmethod
     def _parse_tp(cls, client, topic, partition, cache={}):
