@@ -728,7 +728,11 @@ def collect_hosts(hosts, randomize=True):
     result = []
     for host_port in hosts:
         # ignore leading SECURITY_PROTOCOL:// to mimic java client
-        host_port = re.sub('^.*://', '', host_port)
+        host_port = re.sub('^.*://', '', host_port.strip())
+        # skip empty entries (e.g. a trailing comma), like the java client does;
+        # otherwise '' resolves to localhost:9092
+        if not host_port:
+            continue
         host, port, afi = get_ip_port_afi(host_port)
         result.append((host, port, afi))
 

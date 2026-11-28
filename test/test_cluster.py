@@ -414,6 +414,19 @@ class TestClusterMetadataCollectHosts:
             ('fizz.buzz', 5678, socket.AF_UNSPEC),
         ])
 
+    @pytest.mark.parametrize('hosts', [
+        "localhost:1234,",
+        "localhost:1234,,localhost",
+        " localhost:1234 , ",
+        "localhost:1234,PLAINTEXT://",
+        ['localhost:1234', ' ', ''],
+    ])
+    def test_collect_hosts__ignores_empty_entries(self, hosts):
+        # An empty entry would otherwise become ('', 9092), which resolves to localhost
+        results = collect_hosts(hosts)
+        assert results
+        assert all(host == 'localhost' for host, _port, _afi in results)
+
 
 class TestExpandToCanonicalBootstrapHosts:
     def test_expands_multi_ip_host_to_canonical_names(self):
