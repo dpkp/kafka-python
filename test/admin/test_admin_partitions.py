@@ -1,8 +1,10 @@
+import json
 import uuid
 
 import pytest
 
 from kafka.admin import OffsetSpec, KafkaAdminClient
+from kafka.cli.admin import main_parser
 from kafka.errors import (
     InvalidPartitionsError,
     NotLeaderForPartitionError,
@@ -735,6 +737,39 @@ class TestListPartitionOffsetsNotLeaderRetry:
                 })
         finally:
             admin.close()
+
+
+class TestListPartitionOffsetsCli:
+    @pytest.mark.parametrize('argv,timestamp', [
+        (['-t', 'topic-a', '-s', 'latest'], -1),
+        (['-t', 'topic-a', '-s', '1700000000000'], 1700000000000),
+        (['-p', 'topic-a:0:1700000000000'], 1700000000000),
+        (['-p', 'topic-a:0:-1'], -1),
+    ])
+    def test_spec_name_or_timestamp(self, broker, admin, argv, timestamp):
+        _set_metadata_for_topic(broker, 'topic-a', num_partitions=1)
+        captured = {}
+
+        def handler(api_key, api_version, correlation_id, request_bytes):
+            captured['request'] = ListOffsetsRequest.decode(
+                request_bytes, version=api_version, header=True)
+            return _list_offsets_response([('topic-a', 0, 42, timestamp, 0, 0)])
+
+        broker.respond_fn(ListOffsetsRequest, handler)
+        args = main_parser().parse_args(['partitions', 'list-offsets'] + argv)
+
+        output = json.loads(json.dumps(args.command(admin, args)))
+
+        assert captured['request'].topics[0].partitions[0].timestamp == timestamp
+        assert output['topic-a']['0']['offset'] == 42
+        assert output['topic-a']['0']['spec'] == timestamp
+
+    def test_unrecognized_spec(self, admin):
+        args = main_parser().parse_args(
+            ['partitions', 'list-offsets', '-p', 'topic-a:0:yesterday'])
+
+        with pytest.raises(ValueError, match='Unrecognized OffsetSpec: yesterday'):
+            args.command(admin, args)
 
 
 class TestDeleteRecordsMockBroker:
