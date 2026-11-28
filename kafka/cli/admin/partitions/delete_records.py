@@ -25,7 +25,10 @@ class DeleteRecords:
         for spec in args.records:
             topic, partition, offset = spec.rsplit(':', 2)
             records_to_delete[TopicPartition(topic, int(partition))] = int(offset)
-        return client.delete_records(
+        result = client.delete_records(
             records_to_delete,
             timeout_ms=args.timeout_ms,
             partition_leader_id=args.partition_leader_id)
+        # TopicPartition keys don't render cleanly in --format json; normalize
+        # to "topic:partition" strings for CLI output.
+        return {'%s:%d' % (tp.topic, tp.partition): v for tp, v in result.items()}
