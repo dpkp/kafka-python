@@ -180,6 +180,26 @@ class Task:
             raise RuntimeError('Task exception is already set!')
         self._exc = exc
 
+    @property
+    def is_done(self):
+        return self._stack is None
+
+    @property
+    def result(self):
+        if not self.is_done:
+            raise RuntimeError('Task not complete!')
+        return self._res
+
+    @property
+    def exception(self):
+        if not self.is_done:
+            raise RuntimeError('Task not complete!')
+        return self._exc
+
+    # NetBackendTask interface
+    def done(self):
+        return self.is_done
+
     def cancel(self):
         if self.is_done:
             return
@@ -200,22 +220,6 @@ class Task:
 
     def add_done_callback(self, fn):
         self._callbacks.append(fn)
-
-    @property
-    def is_done(self):
-        return self._stack is None
-
-    @property
-    def result(self):
-        if not self.is_done:
-            raise RuntimeError('Task not complete!')
-        return self._res
-
-    @property
-    def exception(self):
-        if not self.is_done:
-            raise RuntimeError('Task not complete!')
-        return self._exc
 
 
 class NetworkSelector(NetBackend):
