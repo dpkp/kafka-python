@@ -101,6 +101,7 @@ class AsyncioBackend(NetBackend):
     }
 
     def __init__(self, *, loop=None, loop_factory=None, **configs):
+        super().__init__()
         self.config = copy.copy(self.DEFAULT_CONFIG)
         for key in self.config:
             if key in configs:
@@ -120,9 +121,6 @@ class AsyncioBackend(NetBackend):
             self._owns_loop = True
         self._io_thread = None
         self._closed = False
-        # Strong refs to live tasks (asyncio only holds weak refs, so bare
-        # tasks can be GC'd mid-flight); mirrors NetworkSelector._pending_tasks.
-        self._pending = set()
         # Cross-thread run() waiters, failed on stop() so callers don't hang.
         self._pending_waiters = {}
         self._pending_waiters_lock = threading.Lock()
@@ -158,7 +156,7 @@ class AsyncioBackend(NetBackend):
         if self._io_thread is not None:
             self.stop()
         if not self._loop.is_closed():
-            pending = [t for t in self._pending if not t.done()]
+            pending = [t for t in self._pending_tasks if not t.done()]
             for t in pending:
                 t.cancel()
             if pending:
@@ -207,11 +205,8 @@ class AsyncioBackend(NetBackend):
         return exc
 
     # --- scheduling -------------------------------------------------------
-    def _spawn(self, coro):
-        task = self._loop.create_task(coro)
-        self._pending.add(task)
-        task.add_done_callback(self._pending.discard)
-        return task
+    def create_task(self, coro):
+        return self._loop.create_task(coro)
 
     def _schedule(self, task, args=()):
         """Run a coroutine / coroutine-function / callable on the loop thread.
@@ -266,10 +261,6 @@ class AsyncioBackend(NetBackend):
         self._loop.call_soon_threadsafe(
             lambda: box._arm(self._loop.call_later(delay, cb)))
         return box
-
-    def cancel(self, task):
-        if task is not None:
-            task.cancel()
 
     def sleep(self, delay):
         return asyncio.sleep(delay)
