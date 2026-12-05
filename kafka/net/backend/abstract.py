@@ -109,6 +109,12 @@ class NetBackendFuture(Protocol):
 
 
 @runtime_checkable
+class NetBackendTask(Protocol):
+    def cancel(self): ...
+    def add_done_callback(self, fn: Callable): ...
+
+
+@runtime_checkable
 class NetTransport(Protocol):
     """The transport surface used by NetProtocol / NetBackend.
 
@@ -264,10 +270,14 @@ class NetBackend(abc.ABC):
         Raises ``RuntimeError`` if called from the IO thread itself.
         """
 
-    # --- future factory ---------------------------------------------------
+    # --- future/task factories---------------------------------------------
     @abc.abstractmethod
     def create_future(self) -> NetBackendFuture:
         """Create a loop-awaitable future (see ``NetBackendFuture``)."""
+
+    @abc.abstractmethod
+    def create_task(self, coro: Callable) -> NetBackendTask:
+        """Create a loop-native task."""
 
     # --- misc -------------------------------------------------------------
     @abc.abstractmethod
@@ -326,6 +336,22 @@ class NetBackend(abc.ABC):
         except Exception:
             if raise_error:
                 raise
+
+    def __init__(self):
+        # Strong refs to every NetBackendTask that hasn't completed yet.
+        # Without this, a task suspended on an externally-unreachable
+        # awaitable (e.g. a Future created and awaited inside the task's
+        # own coroutine) forms an orphan cycle and is subject to gc collection.
+        # Keeping every pending task rooted on the backend instance prevents
+        # the cycle from ever being garbage-eligible. Tasks are removed once
+        # complete via a done_callback added during _spawn().
+        self._pending_tasks = set()
+
+    def _spawn(self, coro):
+        task = self.create_task(coro)
+        self._pending_tasks.add(task)
+        task.add_done_callback(self._pending_tasks.discard)
+        return task
 
     async def _invoke(self, coro, *args):
         """Invoke coro/awaitable/function and fully resolve the result."""
