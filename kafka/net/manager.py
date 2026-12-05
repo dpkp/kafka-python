@@ -151,7 +151,9 @@ class KafkaConnectionManager:
                      bootstrap_broker.node_id, bootstrap_broker.host,
                      bootstrap_broker.port, bootstrap_broker.rack)
             try:
-                timeout_ms = (deadline - time.monotonic()) * 1000 if deadline is not None else None
+                timeout_ms = self.socket_connection_setup_timeout_ms(bootstrap_broker.node_id)
+                if deadline is not None:
+                    timeout_ms = min(timeout_ms, (deadline - time.monotonic()) * 1000)
                 conn = self.get_connection(bootstrap_broker.node_id,
                                            timeout_ms=timeout_ms,
                                            pop_on_close=False,
