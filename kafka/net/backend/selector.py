@@ -247,6 +247,7 @@ class NetworkSelector(NetBackend):
     }
 
     def __init__(self, **configs):
+        super().__init__()
         self.config = copy.copy(self.DEFAULT_CONFIG)
         for key in self.config:
             if key in configs:
@@ -266,15 +267,6 @@ class NetworkSelector(NetBackend):
         self._selector = self.config['selector']()
         self._scheduled = [] # managed by heapq; Task.__lt__ tiebreaks ties on scheduled_at
         self._ready = collections.deque()
-        # Strong refs to every Task that hasn't completed yet. Without this,
-        # a Task suspended on an externally-unreachable awaitable (e.g. a
-        # Future created and awaited inside the Task's own coroutine) forms
-        # an orphan cycle and is subject to gc collection. Keeping every
-        # pending Task rooted on the selector itself prevents the cycle from
-        # ever being garbage-eligible. Tasks are removed when they raise
-        # StopIteration (normal completion) or BaseException (raised) inside
-        # _poll_once. This mirrors asyncio's loop._tasks weakset.
-        self._pending_tasks = set()
         self._current = None
         self._wakeup_r, self._wakeup_w = socket.socketpair()
         self._wakeup_r.setblocking(False)
@@ -469,7 +461,7 @@ class NetworkSelector(NetBackend):
         if self._closed:
             raise RuntimeError('NetworkSelector closed!')
         if not isinstance(task, Task):
-            task = self._create_task(task)
+            task = self._spawn(task)
         task.scheduled_at = when
         task.state = TaskState.SCHEDULED
         heapq.heappush(self._scheduled, (when, task))
@@ -478,7 +470,7 @@ class NetworkSelector(NetBackend):
 
     def call_later(self, delay, task):
         if not isinstance(task, Task):
-            task = self._create_task(task)
+            task = self._spawn(task)
         self.call_at(time.monotonic() + delay, task)
         return task
 
@@ -486,11 +478,8 @@ class NetworkSelector(NetBackend):
         self._ready.append(task)
         task.state = TaskState.READY
 
-    def _create_task(self, task):
-        task = Task(task)
-        task.add_done_callback(lambda t: self._pending_tasks.discard(t))
-        self._pending_tasks.add(task)
-        return task
+    def create_task(self, task):
+        return Task(task)
 
     def call_soon(self, task):
         """Schedule a coroutine/callable on the loop; return its Task handle.
@@ -517,7 +506,7 @@ class NetworkSelector(NetBackend):
             elif self._closed:
                 raise RuntimeError('NetworkSelector closed!')
         if not isinstance(task, Task):
-            task = self._create_task(task)
+            task = self._spawn(task)
         self._add_ready_task(task)
         if threadsafe:
             self.wakeup()
