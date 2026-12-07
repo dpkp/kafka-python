@@ -1,3 +1,53 @@
+# Unreleased
+
+### Fixes
+* fix: retry transactional requests that fail with RequestTimedOutError (#3192)
+* Sender: wait for broker throttle expiry before retrying produce (#3191)
+* Fix legacy serializer and deserializer warnings to be logged once (#3185)
+
+### Net Backend
+* net/selector: task.add_done_callback; task.cancel() (#3152)
+* Move call_soon_with_future / `_invoke` -> NetBackend base class (#3143)
+* Use net not manager for .run / .create_future (#3142)
+* net: Implement await_for/wait_for in net backend (#3141)
+* net: convert NetBackend contract from Protocol to ABC (#3140)
+* Simplify backend api contract: merge call_soon w/ call_soon_threadsafe (#3139)
+* Add backend e2e tests against both selector + asyncio (#3137)
+* Use sans-io protocol classes for proxy connections (#3136)
+* net: merge backend/inet into backend/selector; add backend.getaddrinfo() (#3134)
+* Move KafkaSSLTransport -> kafka.net.ssl (#3133)
+* Wire socket_connection_setup_timeout_ms / max_ms configs from manager to user-facing clients (consumer/producer/admin) (#3129)
+* Convert KafkaSSLTransport to sans-IO transport/protocol bridge (#3128)
+* Move all backend modules to kafka.net.backend.* (#3127)
+* net: Drop unused transport/protocol methods; rename Transport->NetTransport; add NetProtocol (#3126)
+* Warn if coro did not complete before deadline (#3125)
+* Wire existing timeouts to net.run event.wait (#3124)
+* Add default_api_timeout_ms config; raise KafkaTimeoutError from user-side of net.run() (#3123)
+* net: simplify backend transport/protocol interface; fixup test futures (#3120)
+* net: manager owns net lifecycle (auto-start/close, ownership-gated) (#3118)
+* kafka.net: AsyncioBackend (#3117)
+* net: add net= backend selection with auto-detect (#3116)
+* net: define the NetBackend loop-surface contract (#3115)
+* net: define BackendFuture interface for compatibility with alternate event loops (#3111)
+* producer: run sender on net IO thread via coroutine (#3110)
+
+### Docs
+* Fix dead readthedocs links in README and compatibility docs (#3200)
+
+### Tests
+* Fix test_ssl_wrapper_transport on Python 3.13.16+/3.14.8+ (#3172)
+
+### CI
+* Keep legacy Python CI jobs on Ubuntu 24.04 (#3198)
+* Run CI workflow on release branches
+* build(deps): bump github/codeql-action from 4.37.9 to 4.39.0 (#3170)
+* build(deps): bump github/codeql-action from 4.37.7 to 4.37.9 (#3155)
+* build(deps): bump actions/setup-java from 5 to 6 (#3154)
+* build(deps): bump github/codeql-action from 4.37.6 to 4.37.7 (#3151)
+* build(deps): bump github/codeql-action from 4.37.4 to 4.37.6 (#3149)
+* build(deps): bump github/codeql-action from 4 to 4.37.4 (#3145)
+* build(deps): bump actions/setup-python from 6 to 7 (#3135)
+
 # 3.0.13 (Nov 5, 2026)
 
 ### Fixes
