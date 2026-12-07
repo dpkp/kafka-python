@@ -9,6 +9,7 @@ import pytest
 
 import kafka.errors as Errors
 from kafka.future import Future
+from kafka.net.backend.abstract import NetBackendTask
 from kafka.net.backend.selector import (
     KernelEvent,
     NetworkSelector,
@@ -81,6 +82,12 @@ class TestInitializeCoro:
 
 
 class TestTask:
+    def test_net_backend_task_protocol(self):
+        def foo():
+            return 'bar'
+        task = Task(foo)
+        assert isinstance(task, NetBackendTask)
+
     def test_generator_task(self):
         net = NetworkSelector()
         results = []
