@@ -42,6 +42,16 @@ def test_linger(tp, cluster):
     assert records[0].key == b'key', 'Keys should match'
     assert records[0].value == b'value', 'Values should match'
 
+def test_empty_partition_without_leader_is_not_unknown(tp, cluster):
+    now = 0
+    accum = RecordAccumulator(linger_ms=0)
+    accum.append(tp, 0, b'key', b'value', [], now=now)
+    ready, _next_ready_check, _unknown_leaders_exist = accum.ready(cluster, now=now)
+    accum.drain(cluster, ready, 2147483647, now=now)
+    cluster.leader_for_partition.return_value = None
+    _ready, _next_ready_check, unknown_leaders_exist = accum.ready(cluster, now=now)
+    assert not unknown_leaders_exist
+
 def _advance_now_ms(now, ms):
     return now + ms / 1000 + 1/10000 # add extra .1 ms to each advance to avoid rounding issues when converting back to seconds
 

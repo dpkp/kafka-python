@@ -364,7 +364,9 @@ class RecordAccumulator:
         for tp in partitions:
             leader = cluster.leader_for_partition(tp)
             if leader is None or leader == -1:
-                unknown_leaders_exist = True
+                with self._tp_lock(tp):
+                    if self._batches[tp]:
+                        unknown_leaders_exist = True
                 continue
             elif leader in ready_nodes:
                 continue
