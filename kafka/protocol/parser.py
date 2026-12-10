@@ -157,11 +157,9 @@ class KafkaProtocol:
         try:
             response_header = response_type.parse_header(read_buffer)
         except (ValueError, struct.error):
-            read_buffer.seek(0)
-            buf = read_buffer.read()
             log.error('Response [ResponseType: %s RequestHeader: %s]:'
-                      ' Unable to decode header from %d-byte buffer: %r',
-                      response_type, header, len(buf), buf)
+                      ' Unable to decode response header from %d-byte buffer',
+                      response_type, header, len(read_buffer))
             raise Errors.KafkaProtocolError('Unable to decode response header')
         recv_correlation_id = response_header.correlation_id
         # ignore correlation id mismatch for 0.8.2 quirk
