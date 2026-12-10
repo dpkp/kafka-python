@@ -154,7 +154,13 @@ class KafkaProtocol:
             log.error('Unable to find ResponseType for api=%d version=%d',
                       header.api_key, header.api_version)
             raise Errors.KafkaProtocolError('Unable to find response type for api %d v%d' % (header.api_key, header.api_version))
-        response_header = response_type.parse_header(read_buffer)
+        try:
+            response_header = response_type.parse_header(read_buffer)
+        except (ValueError, struct.error):
+            log.error('Response [ResponseType: %s RequestHeader: %s]:'
+                      ' Unable to decode response header from %d-byte buffer',
+                      response_type, header, len(read_buffer))
+            raise Errors.KafkaProtocolError('Unable to decode response header')
         recv_correlation_id = response_header.correlation_id
         # ignore correlation id mismatch for 0.8.2 quirk
         if (recv_correlation_id == 0 and correlation_id != 0 and

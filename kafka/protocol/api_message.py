@@ -266,7 +266,17 @@ class ApiMessage(DataContainer, metaclass=ApiMessageData, init=False):
 
         flexible = cls.flexible_version_q(version)
         fast_decode = cls._struct.compiled_decode_from(version, compact=flexible, tagged=flexible, data_class=data_class)
-        ret, pos = fast_decode(data, pos)
+        # The generated decoder indexes and slices the buffer directly: reading
+        # past the end raises IndexError (not ValueError / struct.error), and a
+        # string or bytes field that runs past the end is silently truncated
+        # by the slice. Report both as a buffer underrun, consistent with the
+        # field-by-field decoders.
+        try:
+            ret, pos = fast_decode(data, pos)
+        except IndexError as exc:
+            raise ValueError('Buffer underrun decoding %s' % cls.__name__) from exc
+        if pos > len(data):
+            raise ValueError('Buffer underrun decoding %s' % cls.__name__)
         if hdr is not None:
             ret._header = hdr
         return ret

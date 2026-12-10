@@ -9,7 +9,7 @@ from kafka.future import Future
 from kafka.net.connection import KafkaConnection
 from kafka.net.backend.transport import KafkaTCPTransport
 from kafka.protocol.broker_version_data import BrokerVersionData
-from kafka.protocol.metadata import ApiVersionsRequest
+from kafka.protocol.metadata import ApiVersionsRequest, ApiVersionsResponse
 from kafka.protocol.parser import KafkaProtocol
 import kafka.errors as Errors
 
@@ -669,6 +669,25 @@ class TestKafkaConnectionInvalidReceive:
         assert conn.closed
         assert conn.close_future.failed()
         assert isinstance(conn.close_future.exception, Errors.InvalidReceiveError)
+
+    def test_truncated_response_closes_connection(self, net, socketpair):
+        rsock, wsock = socketpair
+        transport = KafkaTCPTransport(net, wsock)
+        conn = self._make_connected(net, transport)
+        future = conn.send_request(ApiVersionsRequest[3]())
+
+        transport.resume_reading()
+        # A well-framed response whose body ends one byte early (the
+        # trailing tagged fields byte is missing).
+        resp = ApiVersionsResponse[3](error_code=0, api_keys=[(18, 0, 3)], throttle_time_ms=0)
+        resp.with_header(correlation_id=1)
+        payload = bytes(resp.encode(header=True))[:-1]
+        rsock.send(struct.pack('>i', len(payload)) + payload)
+        net.poll(timeout_ms=1000, future=conn.close_future)
+
+        assert conn.closed
+        assert isinstance(conn.close_future.exception, Errors.KafkaProtocolError)
+        assert future.failed()
 
     def test_negative_frame_closes_connection(self, net, socketpair):
         rsock, wsock = socketpair

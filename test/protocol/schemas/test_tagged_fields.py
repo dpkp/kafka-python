@@ -22,6 +22,14 @@ def test_tagged_fields():
     assert decoded == val
 
 
+def test_tagged_fields_truncated_unknown_tag():
+    tags = TaggedFields([])
+    # num_tags(1), tag(5), size(4), but only 2 bytes of value
+    encoded = UnsignedVarInt32.encode(1) + UnsignedVarInt32.encode(5) + UnsignedVarInt32.encode(4) + b'ab'
+    with pytest.raises(ValueError):
+        tags.decode(io.BytesIO(encoded), version=0)
+
+
 def test_tagged_fields_struct():
     tags = TaggedFields([
         StructField({'name': 'foo', 'tag': 0, 'type': 'Bar', 'versions': "0+", "fields": [

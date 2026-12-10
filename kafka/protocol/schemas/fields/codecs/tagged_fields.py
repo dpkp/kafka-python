@@ -95,7 +95,10 @@ class TaggedFields:
                 # struct tags have an empty nested tagged fields (tagged=None)
                 ret[field.name] = field.decode(data, version=version, compact=True, tagged=None)
             else:
-                ret['_%d' % tag] = data.read(size)
+                value = data.read(size)
+                if len(value) != size:
+                    raise ValueError('Buffer underrun decoding unknown tagged field %d' % tag)
+                ret['_%d' % tag] = value
         return ret
 
     @classmethod
