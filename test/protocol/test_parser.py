@@ -270,6 +270,41 @@ def test_parser_error():
         responses = parser.receive_bytes(bad_bytes)
 
 
+@pytest.mark.parametrize('cut', [1, 6])
+def test_truncated_flexible_response_raises_protocol_error(cut):
+    # A response frame that ends early must be reported as a decode failure,
+    # not escape as an IndexError from the generated decoder.
+    parser = KafkaProtocol(client_id='test-parser-error')
+    parser.send_request(ApiVersionsRequest[3]())
+    parser.send_bytes()
+    resp = ApiVersionsResponse[3](error_code=0, api_keys=[(18, 0, 3)], throttle_time_ms=0)
+    resp.with_header(correlation_id=1)
+    payload = bytes(resp.encode(header=True))[:-cut]
+    with pytest.raises(KafkaProtocolError):
+        parser.receive_bytes(struct.pack('>i', len(payload)) + payload)
+
+
+@pytest.mark.parametrize(('version', 'cut'), [(0, 1), (0, 4), (3, 1), (3, 4)])
+def test_truncated_trailing_bytes_raises_value_error(version, cut):
+    # The last field is a bytes value; a frame that ends inside it must not
+    # silently decode to shorter bytes.
+    resp = SyncGroupResponse[version](error_code=0, assignment=b'assignment')
+    encoded = bytes(resp.encode())[:-cut]
+    with pytest.raises(ValueError):
+        SyncGroupResponse.decode(encoded, version=version)
+
+
+@pytest.mark.parametrize('frame', [b'', b'\x00\x00', b'\x00\x00\x00\x01\x80'])
+def test_truncated_response_header_raises_protocol_error(frame):
+    # A frame too short for the response header (correlation id, plus the
+    # tagged fields varint for flexible headers) is a decode failure too.
+    parser = KafkaProtocol(client_id='test-parser-error')
+    parser.send_request(MetadataRequest[12]())
+    parser.send_bytes()
+    with pytest.raises(KafkaProtocolError):
+        parser.receive_bytes(struct.pack('>i', len(frame)) + frame)
+
+
 def test_oversized_frame_raises_invalid_receive():
     parser = KafkaProtocol(client_id='test-parser-error', receive_message_max_bytes=1000)
     # 4-byte length prefix declaring a frame larger than the configured max.
