@@ -148,7 +148,10 @@ class KafkaConnection:
         if timeout_at <= sent_time:
             future.failure(Errors.KafkaTimeoutError())
             return future
-        correlation_id = self.parser.send_request(request)
+        try:
+            correlation_id = self.parser.send_request(request)
+        except Exception as exc:
+            return future.failure(exc)
         log.debug('%s Request %d: %s', self, correlation_id, request)
         if request.expect_response():
             # Each in-flight request owns its own timer so heterogeneous
