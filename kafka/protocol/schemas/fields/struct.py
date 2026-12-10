@@ -1,5 +1,5 @@
 from .base import BaseField
-from .codecs.tagged_fields import TaggedFields
+from .codecs.tagged_fields import BufferReader, TaggedFields
 from .codecs.types import UnsignedVarInt32
 from .codegen import CodegenContext
 
@@ -291,11 +291,15 @@ class StructField(BaseField):
         """Emit tagged fields decode - falls back to method-based decode."""
         tf_var = ctx.next_var('tf')
         ctx.globs[tf_var] = self.tagged_fields(version)
-        ctx.globs['_BytesIO'] = __import__('io').BytesIO
+        # Read in place: copying the rest of the buffer here (bytes(data[pos:]))
+        # would make decoding quadratic when many structs carry tagged fields
+        # ahead of large payloads, e.g. FetchResponse partitions with
+        # CurrentLeader / DivergingEpoch set followed by record data.
+        ctx.globs['_BufferReader'] = BufferReader
         bio_var = ctx.next_var('bio')
-        ctx.emit(indent, '%s = _BytesIO(bytes(data[pos:]))' % bio_var)
+        ctx.emit(indent, '%s = _BufferReader(data, pos)' % bio_var)
         ctx.emit(indent, '_tfd = %s.decode(%s, version=%d)' % (tf_var, bio_var, version))
-        ctx.emit(indent, 'pos += %s.tell()' % bio_var)
+        ctx.emit(indent, 'pos = %s.tell()' % bio_var)
         ctx.emit(indent, 'if _tfd:')
         ctx.emit(indent, '    for _tk, _tv in _tfd.items():')
         ctx.emit(indent, '        if _tk.startswith("_"):')

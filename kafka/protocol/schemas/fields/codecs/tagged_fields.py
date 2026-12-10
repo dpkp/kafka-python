@@ -15,6 +15,33 @@ def _uvarint_size(value):
         return 5
 
 
+class BufferReader:
+    """Minimal read()/tell() file-like view over a buffer starting at pos.
+
+    Used by the generated decoders to hand the remainder of a buffer to the
+    stream-based decode() methods without copying it first. Reads copy only
+    the bytes requested, and tell() returns the absolute buffer position.
+    """
+    __slots__ = ('_data', '_pos', '_end')
+
+    def __init__(self, data, pos=0):
+        self._data = data
+        self._pos = pos
+        self._end = len(data)
+
+    def read(self, size=-1):
+        start = self._pos
+        if size is None or size < 0:
+            end = self._end
+        else:
+            end = min(start + size, self._end)
+        self._pos = max(start, end)
+        return bytes(self._data[start:end])
+
+    def tell(self):
+        return self._pos
+
+
 class TaggedFields:
     def __init__(self, fields):
         self._fields = list(fields) # listify to clean filter() inputs
