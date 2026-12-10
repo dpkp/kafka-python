@@ -263,6 +263,75 @@ class TestKafkaConnectionManagerBootstrap:
         failures, _, _ = manager._backoff['bootstrap-0']
         assert failures > 1
 
+    @pytest.mark.parametrize("setup_timeout_ms, bootstrap_timeout_ms, succeeds", [
+        (100, None, True),
+        (100, 2000, True),
+        (2000, 100, False),
+    ])
+    def test_bootstrap_fails_over_after_setup_timeout(self, all_net, broker,
+                                                     setup_timeout_ms, bootstrap_timeout_ms, succeeds):
+        """An accepted TCP connection that never answers ApiVersions must leave
+        time to try a healthy broker, even with a finite bootstrap budget."""
+        stop = threading.Event()
+        accepted = threading.Event()
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(1)
+        listener.settimeout(0.1)
+        port = listener.getsockname()[1]
+
+        def serve():
+            while not stop.is_set():
+                try:
+                    sock, _ = listener.accept()
+                except socket.timeout:
+                    continue
+                with sock:
+                    accepted.set()
+                    stop.wait(5)
+                return
+
+        server = threading.Thread(target=serve)
+        server.start()
+        real_connect = all_net.create_connection
+        broker.attach(all_net)
+        mock_connect = all_net.create_connection
+
+        async def connect(protocol, host, target_port, **kwargs):
+            if target_port == port:
+                return await real_connect(protocol, host, target_port, **kwargs)
+            return await mock_connect(protocol, host, target_port, **kwargs)
+
+        all_net.create_connection = connect
+        manager = KafkaConnectionManager(
+            all_net,
+            bootstrap_servers=['127.0.0.1:%d' % port, '%s:%d' % (broker.host, broker.port)],
+            socket_connection_setup_timeout_ms=setup_timeout_ms,
+            socket_connection_setup_timeout_max_ms=setup_timeout_ms,
+        )
+        peers = manager.cluster.bootstrap_brokers()
+        stalled = next(peer for peer in peers if peer.port == port)
+        healthy = next(peer for peer in peers if peer.port != port)
+        choices = iter([stalled])
+        try:
+            with patch('kafka.net.manager.random.choice', side_effect=lambda _: next(choices, healthy)):
+                if succeeds:
+                    manager.bootstrap(timeout_ms=bootstrap_timeout_ms)
+                else:
+                    with pytest.raises(Errors.KafkaTimeoutError):
+                        manager.bootstrap(timeout_ms=bootstrap_timeout_ms)
+            assert accepted.is_set()
+            assert manager.bootstrapped is succeeds
+            if succeeds:
+                assert manager._backoff[stalled.node_id][0] == 1
+        finally:
+            manager.close()
+            all_net.create_connection = real_connect
+            stop.set()
+            server.join(timeout=2)
+            listener.close()
+            assert not server.is_alive()
+
     def test_bootstrap_handshake_failure_backs_off(self, net):
         """A broker that accepts the TCP connection but drops it during the
         version handshake must not cause the bootstrap loop to spin. Each such
