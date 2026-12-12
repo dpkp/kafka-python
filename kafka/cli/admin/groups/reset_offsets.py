@@ -64,31 +64,30 @@ class ResetGroupOffsets:
 
     @classmethod
     def _build_targets(cls, client, args):
-        explicit_scope = [cls._parse_tp(p) for p in args.partitions] if args.partitions else None
+        scope = [cls._parse_tp(p) for p in args.partitions]
+        current = {}
+        if not scope or args.shift_by is not None or args.to_current:
+            current = client.list_group_offsets(args.group_id)[args.group_id]
+            if not scope:
+                scope = list(current)
 
         if args.spec is not None:
-            scope = explicit_scope if explicit_scope is not None else list(client.list_group_offsets(args.group_id))
             spec = cls._parse_spec(args.spec)
             return {tp: spec for tp in scope}
 
         if args.to_offset is not None:
-            scope = explicit_scope if explicit_scope is not None else list(client.list_group_offsets(args.group_id))
             return {tp: args.to_offset for tp in scope}
 
         if args.by_duration:
             delta = cls._parse_duration(args.by_duration)
             ts = OffsetTimestamp(int((datetime.now(timezone.utc) - delta).timestamp() * 1000))
-            scope = explicit_scope if explicit_scope is not None else list(client.list_group_offsets(args.group_id))
             return {tp: ts for tp in scope}
 
         if args.to_datetime:
             dt = cls._parse_datetime(args.to_datetime)
             ts = OffsetTimestamp(int(dt.timestamp() * 1000))
-            scope = explicit_scope if explicit_scope is not None else list(client.list_group_offsets(args.group_id))
             return {tp: ts for tp in scope}
 
-        current = client.list_group_offsets(args.group_id)
-        scope = explicit_scope if explicit_scope is not None else list(current)
         missing = [tp for tp in scope if tp not in current]
         if missing:
             raise ValueError(
@@ -96,7 +95,9 @@ class ResetGroupOffsets:
                 'require a current commit per in-scope partition')
 
         if args.shift_by is not None:
-            return {tp: current[tp].offset + args.shift_by for tp in scope}
+            # Negative targets resolve to latest in the admin client. Stop at
+            # zero so a rewind is clamped to the earliest retained offset.
+            return {tp: max(0, current[tp].offset + args.shift_by) for tp in scope}
         if args.to_current:
             return {tp: current[tp].offset for tp in scope}
         raise ValueError('No reset mode selected')
