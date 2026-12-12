@@ -2,8 +2,10 @@ import pytest
 
 from kafka.admin import (
     GroupState, GroupType, MemberToRemove,
-    OffsetTimestamp,
+    OffsetSpec, OffsetTimestamp,
 )
+from kafka.cli.admin import main_parser
+from kafka.cli.admin.groups.reset_offsets import ResetGroupOffsets
 import kafka.errors as Errors
 from kafka.errors import (
     GroupIdNotFoundError,
@@ -603,6 +605,49 @@ def _offset_commit_response(partitions):
         throttle_time_ms=0,
         topics=[_Topic(name=t, partitions=parts) for t, parts in by_topic.items()],
     )
+
+
+class TestResetGroupOffsetsCli:
+    @staticmethod
+    def targets(admin, *options):
+        args = main_parser().parse_args(['groups', 'reset-offsets', '-g', 'g1', *options])
+        return ResetGroupOffsets._build_targets(admin, args)
+
+    @pytest.mark.parametrize('options, expected', [
+        (['--to-offset', '0'], (0, 0)),
+        (['--spec', 'latest'], (OffsetSpec.LATEST, OffsetSpec.LATEST)),
+        (['--shift-by', '-2'], (8, 18)),
+        (['--to-current'], (10, 20)),
+    ])
+    def test_all_committed_partitions(self, broker, admin, options, expected):
+        broker.respond(FindCoordinatorRequest, _find_coordinator_response('g1'))
+        broker.respond(OffsetFetchRequest, _offset_fetch_response(
+            [('topic-a', 0, 10, '', 0), ('topic-b', 1, 20, '', 0)]))
+
+        assert self.targets(admin, *options) == {
+            TopicPartition('topic-a', 0): expected[0],
+            TopicPartition('topic-b', 1): expected[1],
+        }
+
+    def test_explicit_partition_with_current_offset(self, broker, admin):
+        broker.respond(FindCoordinatorRequest, _find_coordinator_response('g1'))
+        broker.respond(OffsetFetchRequest, _offset_fetch_response(
+            [('topic-a', 0, 10, '', 0), ('topic-a', 1, 20, '', 0)]))
+
+        assert self.targets(admin, '-p', 'topic-a:1', '--shift-by', '3') == {
+            TopicPartition('topic-a', 1): 23,
+        }
+
+    def test_missing_commit(self, broker, admin):
+        broker.respond(FindCoordinatorRequest, _find_coordinator_response('g1'))
+        broker.respond(OffsetFetchRequest, _offset_fetch_response([]))
+        with pytest.raises(ValueError, match='No committed offset'):
+            self.targets(admin, '-p', 'topic-a:0', '--to-current')
+
+    def test_explicit_offset_needs_no_commits(self, admin):
+        assert self.targets(admin, '-p', 'topic-a:0', '--to-offset', '5') == {
+            TopicPartition('topic-a', 0): 5,
+        }
 
 
 class TestResetGroupOffsetsMockBroker:
