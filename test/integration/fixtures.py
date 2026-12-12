@@ -319,7 +319,7 @@ class ZookeeperFixture(Fixture):
             self.child = SpawnedService(args, env)
             self.child.start()
             timeout = min(timeout, max(end_at - time.time(), 0))
-            if self.child.wait_for(r"binding to port", timeout=timeout):
+            if self._wait_for_ready(timeout=timeout):
                 break
             self.child.dump_logs()
             self.child.stop()
@@ -331,6 +331,45 @@ class ZookeeperFixture(Fixture):
             raise RuntimeError('Failed to start Zookeeper before max_timeout')
         self.out("Done!")
         atexit.register(self.close)
+
+    def _wait_for_ready(self, timeout):
+        # The bind log precedes the actual bind. A response from an unrelated
+        # listener is also insufficient: verify this fixture's unique data dir.
+        deadline = time.monotonic() + timeout
+        expected_dir = os.path.realpath(self.tmp_dir.join('version-2').strpath)
+        while self.child.is_alive():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            try:
+                with socket.create_connection((self.host, self.port),
+                                              timeout=min(remaining, 0.5)) as connection:
+                    connection.sendall(b'conf')
+                    response = bytearray()
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            return False
+                        connection.settimeout(min(remaining, 0.5))
+                        chunk = connection.recv(4096)
+                        if not chunk:
+                            break
+                        response.extend(chunk)
+                        if len(response) > 16384:
+                            return False
+                configuration = dict(line.split('=', 1) for line in
+                                     response.decode('utf-8', errors='replace').splitlines()
+                                     if '=' in line)
+                if 'dataDir' in configuration:
+                    return (configuration.get('clientPort') == str(self.port)
+                            and os.path.realpath(configuration['dataDir']) == expected_dir
+                            and self.child.is_alive())
+            except OSError:
+                pass
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(remaining, 0.1))
+        return False
 
     def close(self):
         if self.child is None:
