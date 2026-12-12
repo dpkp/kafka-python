@@ -95,7 +95,9 @@ class ResetGroupOffsets:
                 'require a current commit per in-scope partition')
 
         if args.shift_by is not None:
-            return {tp: current[tp].offset + args.shift_by for tp in scope}
+            # Negative targets resolve to latest in the admin client. Stop at
+            # zero so a rewind is clamped to the earliest retained offset.
+            return {tp: max(0, current[tp].offset + args.shift_by) for tp in scope}
         if args.to_current:
             return {tp: current[tp].offset for tp in scope}
         raise ValueError('No reset mode selected')

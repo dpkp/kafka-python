@@ -617,6 +617,7 @@ class TestResetGroupOffsetsCli:
         (['--to-offset', '0'], (0, 0)),
         (['--spec', 'latest'], (OffsetSpec.LATEST, OffsetSpec.LATEST)),
         (['--shift-by', '-2'], (8, 18)),
+        (['--shift-by', '-11'], (0, 9)),
         (['--to-current'], (10, 20)),
     ])
     def test_all_committed_partitions(self, broker, admin, options, expected):
