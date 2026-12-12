@@ -21,7 +21,7 @@ class AlterConfigs:
     @classmethod
     def command(cls, client, args):
         try:
-            configs = dict(config.split('=') for config in args.configs)
+            configs = dict(config.split('=', 1) for config in args.configs)
             regex = r'^(set|del|add|sub)\((.*)\)$'
             ops = {
                 'set': AlterConfigOp.SET,
