@@ -20,7 +20,7 @@ def add_connect_cli_args(parser, bootstrap_required=True):
 def build_kwargs(props):
     kwargs = {}
     for prop in props or []:
-        k, v = prop.split('=')
+        k, v = prop.split('=', 1)
         try:
             v = int(v)
         except ValueError:
