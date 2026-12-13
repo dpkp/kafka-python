@@ -2,7 +2,9 @@ kafka-python consumer
 *********************
 
 A line-oriented console consumer. Subscribes to one or more topics and
-prints each received record to standard output.
+prints each received record to standard output. In the default ``str``
+format, a null value (tombstone) prints as ``None``, while an empty byte
+string prints a blank line.
 
 Examples
 ========
