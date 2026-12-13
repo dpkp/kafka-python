@@ -63,6 +63,7 @@ class Sender:
         self._force_close = False
         self._topics_to_add = set()
         self._wakeup = WakeupNotifier(self._net)
+        self._pending_metadata_update = None
         # Future returned by manager.call_soon(self._sender_loop); resolves when
         # the loop coroutine returns. close() blocks on it.
         self._loop_future = None
@@ -211,6 +212,10 @@ class Sender:
         poll_timeout_ms = self._send_producer_data()
         await self._wakeup(poll_timeout_ms / 1000)
 
+    def _on_metadata_update(self, result):
+        self._pending_metadata_update = None
+        self.wakeup()
+
     def _send_producer_data(self, now=None):
         now = time.monotonic() if now is None else now
         # get the list of partitions with data ready to send
@@ -221,7 +226,12 @@ class Sender:
         # metadata update
         if unknown_leaders_exist:
             log.debug('%s: Unknown leaders exist, requesting metadata update', str(self))
-            self._metadata.request_update()
+            update = self._metadata.request_update()
+            # Metadata runs on a separate loop. Recheck queued batches when
+            # it completes, even if no new send wakes us before expiry.
+            if update is not self._pending_metadata_update and self._accumulator.has_undrained():
+                self._pending_metadata_update = update
+                update.add_both(self._on_metadata_update)
 
         # remove any nodes we aren't ready to send to
         not_ready_timeout_ms = float('inf')

@@ -10,6 +10,7 @@ from unittest.mock import call
 import pytest
 
 from kafka.cluster import ClusterMetadata
+from kafka.future import Future
 import kafka.errors as Errors
 from kafka.producer.kafka import KafkaProducer
 from kafka.protocol.producer import ProduceRequest
@@ -1709,3 +1710,34 @@ def test__send_producer_data_reconnect_backoff_in_ms(sender, accumulator, manage
     _ready_node_zero(sender, accumulator, mocker)
     poll_timeout_ms = sender._send_producer_data()
     assert math.isclose(poll_timeout_ms, 500)
+
+
+@pytest.mark.parametrize('failed', [False, True])
+def test_sender_wakes_once_per_metadata_refresh(sender, accumulator, mocker, failed):
+    accumulator.append(TopicPartition('foo', 0), 0, None, b'msg', [])
+    update = Future()
+    mocker.patch.object(sender._metadata, 'request_update', return_value=update)
+    wakeup = mocker.patch.object(sender, 'wakeup')
+
+    # Other sends can run the loop again while the same refresh is pending.
+    sender._send_producer_data()
+    sender._send_producer_data()
+    wakeup.assert_not_called()
+    if failed:
+        update.failure(Errors.LeaderNotAvailableError())
+    else:
+        update.success(sender._metadata)
+    wakeup.assert_called_once_with()
+
+
+def test_sender_ignores_metadata_completion_for_empty_queue(sender, accumulator, mocker):
+    tp = TopicPartition('foo', 0)
+    accumulator.append(tp, 0, None, b'msg', [])
+    accumulator._batches[tp].clear()
+    update = Future()
+    mocker.patch.object(sender._metadata, 'request_update', return_value=update)
+    wakeup = mocker.patch.object(sender, 'wakeup')
+
+    sender._send_producer_data()
+    update.success(sender._metadata)
+    wakeup.assert_not_called()
