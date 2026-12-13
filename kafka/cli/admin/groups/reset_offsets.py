@@ -131,7 +131,9 @@ class ResetGroupOffsets:
     @classmethod
     def _parse_datetime(cls, dt_str):
         try:
-            dt = datetime.fromisoformat(dt_str)
+            # Python < 3.11 does not recognize a trailing UTC designator.
+            value = dt_str[:-1] + '+00:00' if len(dt_str) > 10 and dt_str.endswith('Z') else dt_str
+            dt = datetime.fromisoformat(value)
         except ValueError:
             raise ValueError(f'Invalid ISO-8601 datetime: {dt_str}')
         if dt.tzinfo is None:
