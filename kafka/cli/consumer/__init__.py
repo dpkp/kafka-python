@@ -47,7 +47,7 @@ def run_cli(args=None, prog=None):
     consumer.subscribe(config.topics)
     try:
         for m in consumer:
-            if config.format == 'str':
+            if config.format == 'str' and m.value is not None:
                 print(m.value.decode(config.encoding))
             elif config.format == 'full':
                 print(m)
