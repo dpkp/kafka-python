@@ -10,6 +10,7 @@ from unittest.mock import call
 import pytest
 
 from kafka.cluster import ClusterMetadata
+from kafka.future import Future
 import kafka.errors as Errors
 from kafka.producer.kafka import KafkaProducer
 from kafka.protocol.producer import ProduceRequest
@@ -1588,6 +1589,27 @@ class TestProducerAcks:
             request_timeout_ms=5000,
         )
 
+    def test_queued_record_delivered_after_leader_refresh(self):
+        broker = MockBroker(broker_version=self._API_VERSION)
+        topic = self._metadata_topic()
+        topic.partitions[0].leader_id = -1
+        broker.set_metadata(topics=[topic])
+        broker.respond_fn(ProduceRequest,
+                          lambda key, version, cid, data: self._produce_response(version))
+
+        producer = self._make_producer(broker, acks=1)
+        try:
+            # Cache the partition without a leader. The next metadata request
+            # sees the new leader, but no subsequent send or flush wakes the sender.
+            assert producer.partitions_for(self._TOPIC) == {0}
+            tp = TopicPartition(self._TOPIC, 0)
+            assert producer._metadata.leader_for_partition(tp) == -1
+            broker.set_metadata(topics=[self._metadata_topic()])
+            future = producer.send(self._TOPIC, value=b'queued', partition=0)
+            assert future.get(timeout=5).offset == self._BASE_OFFSET
+        finally:
+            producer.close(timeout=2)
+
     @pytest.mark.parametrize("acks", [1, -1])
     def test_produce_acks_with_response(self, acks):
         """acks=1 (leader) and acks=-1 (all ISR) both expect a response. The
@@ -1709,3 +1731,34 @@ def test__send_producer_data_reconnect_backoff_in_ms(sender, accumulator, manage
     _ready_node_zero(sender, accumulator, mocker)
     poll_timeout_ms = sender._send_producer_data()
     assert math.isclose(poll_timeout_ms, 500)
+
+
+@pytest.mark.parametrize('failed', [False, True])
+def test_sender_wakes_once_per_metadata_refresh(sender, accumulator, mocker, failed):
+    accumulator.append(TopicPartition('foo', 0), 0, None, b'msg', [])
+    update = Future()
+    mocker.patch.object(sender._metadata, 'request_update', return_value=update)
+    wakeup = mocker.patch.object(sender, 'wakeup')
+
+    # Other sends can run the loop again while the same refresh is pending.
+    sender._send_producer_data()
+    sender._send_producer_data()
+    wakeup.assert_not_called()
+    if failed:
+        update.failure(Errors.LeaderNotAvailableError())
+    else:
+        update.success(sender._metadata)
+    wakeup.assert_called_once_with()
+
+
+def test_sender_ignores_metadata_completion_for_empty_queue(sender, accumulator, mocker):
+    tp = TopicPartition('foo', 0)
+    accumulator.append(tp, 0, None, b'msg', [])
+    accumulator._batches[tp].clear()
+    update = Future()
+    mocker.patch.object(sender._metadata, 'request_update', return_value=update)
+    wakeup = mocker.patch.object(sender, 'wakeup')
+
+    sender._send_producer_data()
+    update.success(sender._metadata)
+    wakeup.assert_not_called()
