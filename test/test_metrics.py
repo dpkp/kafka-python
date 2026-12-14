@@ -429,6 +429,18 @@ def test_rate_windowing(mocker, time_keeper, metrics):
             < EPS, 'Elapsed Time = 75 seconds'
 
 
+def test_rate_single_sample_window():
+    config = MetricConfig(samples=1, time_window_ms=1000)
+    rate = Rate(TimeUnit.SECONDS)
+
+    assert rate.measure(config, 0) == 0
+    rate.record(config, 2, 0)
+    assert rate.measure(config, 0) == 2000
+    assert rate.measure(config, 0.5) == 4000
+    assert rate.measure(config, 500) == 4
+    assert rate.measure(config, 1000) == 0
+
+
 def test_reporter(metrics):
     reporter = DictReporter()
     foo_reporter = DictReporter(prefix='foo')
