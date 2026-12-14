@@ -83,7 +83,9 @@ class Rate(AbstractMeasurableStat):
             total_elapsed_time_ms += ((min_full_windows - num_full_windows) *
                                       config.time_window_ms)
 
-        return total_elapsed_time_ms
+        # With one sample, the first read or an expired window can have
+        # zero elapsed time. Use one millisecond only for that empty interval.
+        return total_elapsed_time_ms or 1
 
     def convert(self, time_ms):
         if self._unit == TimeUnit.NANOSECONDS:
