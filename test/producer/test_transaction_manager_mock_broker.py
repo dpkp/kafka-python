@@ -452,6 +452,35 @@ class TestInitProducerIdHandlerMockBroker:
         finally:
             client.close()
 
+    @pytest.mark.parametrize('exc', [
+        Errors.KafkaConnectionError('closed'),
+        Errors.RequestTimedOutError('Request timed out after 300 ms'),
+        Errors.NodeNotReadyError(0),
+        Errors.KafkaTimeoutError(),
+    ], ids=lambda e: type(e).__name__)
+    def test_idempotent_producer_reinit_retries_after_send_failure(self, broker, client, exc):
+        """An InitProducerId that fails client-side because the node was not
+        ready (NodeNotReadyError) or the request's deadline had already passed
+        (KafkaTimeoutError) is retried, not fatal -- same as a disconnect or a
+        request timeout. None of them says anything about the request itself,
+        and the Java client retries all of them."""
+        tm = TransactionManager(
+            transactional_id=None,
+            api_version=_API_VERSION,
+            metadata=client.cluster,
+        )
+        tm.init_producer_id()
+        handler = tm.next_request_handler(has_incomplete_batches=False)
+        assert handler is not None
+        correlation_id = tm.next_in_flight_request_correlation_id()
+
+        handler.on_complete(correlation_id, exc)
+
+        assert not tm.has_fatal_error()
+        assert tm._current_state == TransactionState.INITIALIZING
+        assert _pending_handlers(tm) == [handler]
+        assert handler.is_retry
+
 
 # ---------------------------------------------------------------------------
 # Wire-version negotiation for InitProducerIdRequest
