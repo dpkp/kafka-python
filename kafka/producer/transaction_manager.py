@@ -856,9 +856,13 @@ class TxnRequestHandler(ABC):
             self.fatal_error(RuntimeError("Detected more than one in-flight transactional request."))
         else:
             self.transaction_manager.clear_in_flight_transactional_request_correlation_id()
-            # A request timeout closes the connection with RequestTimedOutError, failing every
-            # request in flight on it. Retry it like any other disconnect (as the Java client does).
-            if isinstance(response_or_exc, (Errors.KafkaConnectionError, Errors.RequestTimedOutError)):
+            # None of these say anything about the request itself, so retry it like any other
+            # disconnect (as the Java client does): a request timeout closes the connection with
+            # RequestTimedOutError (failing every request in flight on it), NodeNotReadyError
+            # means there was no usable connection to send on, and KafkaTimeoutError means the
+            # request's deadline had already passed when it was sent.
+            if isinstance(response_or_exc, (Errors.KafkaConnectionError, Errors.RequestTimedOutError,
+                                            Errors.NodeNotReadyError, Errors.KafkaTimeoutError)):
                 log.debug("Disconnected from node. Will retry.")
                 if self.needs_coordinator():
                     self.transaction_manager._lookup_coordinator(self.coordinator_type, self.coordinator_key)
