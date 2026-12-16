@@ -73,3 +73,7 @@ class Percentiles(AbstractSampledStat, AbstractCompoundStat):
         def __init__(self, scheme, now):
             super().__init__(0.0, now)
             self.histogram = Histogram(scheme)
+
+        def reset(self, now):
+            super().reset(now)
+            self.histogram.clear()

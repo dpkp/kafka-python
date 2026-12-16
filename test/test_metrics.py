@@ -400,6 +400,24 @@ def test_percentiles(metrics):
     assert p50.value() < 1.0
     assert p75.value() < 1.0
 
+
+def test_percentiles_recycle_histogram():
+    config = MetricConfig(samples=1, event_window=1)
+    percs = Percentiles(4 * 12, BucketSizing.CONSTANT, 10.0)
+    percs.record(config, 1, 0)
+    percs.record(config, 8, 1)
+    assert percs.measure(config, 1) == 8
+
+
+def test_percentiles_expire_histogram():
+    config = MetricConfig(samples=2, time_window_ms=10)
+    percs = Percentiles(4 * 12, BucketSizing.CONSTANT, 10.0)
+    percs.record(config, 1, 0)
+    percs.record(config, 8, 10)
+    assert percs.value(config, 19, 0.25) == 1
+    assert percs.value(config, 20, 0.25) == 8
+
+
 def test_rate_windowing(mocker, time_keeper, metrics):
     mocker.patch('time.monotonic', side_effect=time_keeper.time)
 
