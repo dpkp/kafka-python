@@ -38,3 +38,14 @@ def test_tagged_fields_struct():
     decoded = tags.decode(io.BytesIO(encoded), version=0)
     assert decoded == val
 
+
+
+def test_decode_empty_consumes_the_count():
+    data = io.BytesIO(b'\x00\x01')
+    TaggedFields.decode_empty(data)
+    assert data.tell() == 1
+
+
+def test_decode_empty_rejects_a_nonzero_count():
+    with pytest.raises(ValueError):
+        TaggedFields.decode_empty(io.BytesIO(b'\x01'))
