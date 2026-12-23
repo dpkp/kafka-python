@@ -3,6 +3,7 @@ from __future__ import absolute_import
 
 import collections
 import io
+import socket
 import time
 
 import pytest
@@ -15,6 +16,7 @@ from kafka.vendor import six
 
 from kafka.client_async import KafkaClient
 from kafka.cluster import ClusterMetadata
+from kafka.conn import BrokerConnection, ConnectionStates
 import kafka.errors as Errors
 from kafka.protocol.broker_api_versions import BROKER_API_VERSIONS
 from kafka.producer.kafka import KafkaProducer
@@ -277,3 +279,27 @@ def test_maybe_abort_batches(sender, accumulator):
     tp = TopicPartition('foo', 0)
     accumulator.append(tp, 0, b'key', b'value', [], now=now)
     sender._maybe_abort_batches(Exception('foo'))
+
+
+def test__send_producer_data_waits_for_throttle_expiry(sender, accumulator, mocker):
+    # Use a real connection: connection_delay() is inf while connected, so a
+    # throttled node must wake the sender when the throttle expires, not when
+    # the batch hits its delivery timeout.
+    conn = BrokerConnection('localhost', 9092, socket.AF_INET, api_version=(2, 1))
+    conn.state = ConnectionStates.CONNECTED
+    conn._maybe_throttle(mocker.Mock(throttle_time_ms=1000))
+    mocker.patch.dict(sender._client._conns, {0: conn})
+    mocker.patch.object(sender._client, 'maybe_connect')
+    mocker.patch.object(accumulator, 'ready', return_value=({0}, float('inf'), False))
+    assert not sender._client.is_ready(0)
+    assert sender._client.connection_delay(0) == float('inf')
+    assert 900 < sender._send_producer_data() <= 1000
+
+
+def test__send_producer_data_throttle_expired_during_check(sender, accumulator, mocker):
+    mocker.patch.object(accumulator, 'ready', return_value=({0}, float('inf'), False))
+    mocker.patch.object(sender._client, 'is_ready', side_effect=[False, True])
+    mocker.patch.object(sender._client, 'connection_delay', return_value=float('inf'))
+    mocker.patch.object(sender._client, 'throttle_delay', return_value=0)
+    mocker.patch.object(sender._client, 'maybe_connect')
+    assert sender._send_producer_data() == 0
