@@ -70,6 +70,46 @@ There are many configuration options for the consumer class. See
 :class:`~kafka.KafkaConsumer` API documentation for more details.
 
 
+Committing a batch across partitions
+-------------------------------------
+
+A single ``poll()`` can return records from several partitions. To commit once
+per batch, disable automatic commits and finish processing every record before
+calling ``commit()``. Each partition has its own next offset.
+
+.. code:: python
+
+    from kafka import KafkaConsumer, OffsetAndMetadata
+
+    def process_batch(consumer, process):
+        batch = consumer.poll(timeout_ms=1000, max_records=100)
+        offsets = {}
+        for tp, records in batch.items():
+            for record in records:
+                process(record)
+                offsets[tp] = OffsetAndMetadata(
+                    record.offset + 1, '', record.leader_epoch)
+        if offsets:
+            consumer.commit(offsets=offsets)
+
+    with KafkaConsumer('my-topic', group_id='my-group',
+                       bootstrap_servers=['localhost:9092'],
+                       enable_auto_commit=False) as consumer:
+        while True:
+            process_batch(consumer, print)
+
+Replace ``print`` with a function that returns only after its work succeeds.
+For example, if the last records processed in partitions 0 and 1 have
+offsets 42 and 8, the consumer commits 43 and 9 respectively.
+
+If processing raises an exception, the loop exits without committing that
+batch. The next consumer may see records that were already processed, so
+make processing idempotent. Do not catch the error and simply poll again.
+the consumer's position has already advanced, and a later commit could skip
+the failed record. Keep processing time within ``max_poll_interval_ms`` by
+adjusting ``max_records`` to suit the workload.
+
+
 KafkaProducer
 ==============
 
