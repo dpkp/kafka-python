@@ -2,7 +2,11 @@ import pytest
 
 from kafka.admin import (
     AlterConfigOp, ConfigResource, ConfigResourceType)
-from kafka.errors import ClusterAuthorizationFailedError, InvalidConfigurationError
+from kafka.errors import (
+    ClusterAuthorizationFailedError, InvalidConfigurationError,
+    TopicAuthorizationFailedError, UnknownTopicOrPartitionError,
+)
+from kafka.admin._configs import ConfigAdminMixin
 from kafka.protocol.admin import (
     AlterConfigsRequest, AlterConfigsResponse,
     DescribeConfigsRequest, DescribeConfigsResponse,
@@ -641,3 +645,89 @@ class TestIncrementalAlterConfigsMockBroker:
 
         assert 'topic' in result
         assert 'bad value' in result['topic']['topic-a']
+
+
+def _describe_config_error(resource_type, resource_name, error_type, message):
+    result_type = DescribeConfigsResponse.DescribeConfigsResult
+    return DescribeConfigsResponse(throttle_time_ms=0, results=[
+        result_type(error_code=error_type.errno, error_message=message,
+                    resource_type=resource_type, resource_name=resource_name,
+                    configs=[])])
+
+
+class TestDescribeConfigsResourceErrors:
+    @pytest.mark.parametrize("resource_type,name,error_type,message", [
+        (_TOPIC, 'missing-topic', UnknownTopicOrPartitionError, 'unknown topic'),
+        (_TOPIC, 'topic-a', TopicAuthorizationFailedError, 'not allowed'),
+        (ConfigResourceType.BROKER.value, '0',
+         ClusterAuthorizationFailedError, 'broker configs denied'),
+    ])
+    def test_public_api_raises_resource_error(self, broker, admin, resource_type,
+                                             name, error_type, message):
+        broker.respond(DescribeConfigsRequest, _describe_config_error(
+            resource_type, name, error_type, message))
+        resource = ConfigResource(ConfigResourceType(resource_type), name)
+        with pytest.raises(error_type) as caught:
+            admin.describe_configs([resource])
+        assert message in str(caught.value)
+
+    @pytest.mark.parametrize("error_first", [True, False])
+    def test_mixed_results_do_not_hide_resource_error(self, broker, admin,
+                                                     error_first):
+        good = _describe_configs_response(_TOPIC, 'topic-a', [
+            ('retention.ms', '60000', _SRC_DYNAMIC_TOPIC, False)]).results[0]
+        bad = _describe_config_error(
+            _TOPIC, 'missing-topic', UnknownTopicOrPartitionError,
+            'unknown topic').results[0]
+        results = [bad, good] if error_first else [good, bad]
+        broker.respond(DescribeConfigsRequest, DescribeConfigsResponse(
+            throttle_time_ms=0, results=results))
+        resources = [ConfigResource('TOPIC', result.resource_name)
+                     for result in results]
+        with pytest.raises(UnknownTopicOrPartitionError):
+            admin.describe_configs(resources, config_filter='all')
+
+    def test_failed_preservation_lookup_stops_replacement(self, broker, admin):
+        broker.respond(DescribeConfigsRequest, _describe_config_error(
+            _TOPIC, 'topic-a', TopicAuthorizationFailedError, 'not allowed'))
+        altered = []
+
+        def alter_handler(api_key, api_version, correlation_id, request_bytes):
+            altered.append(AlterConfigsRequest.decode(
+                request_bytes, version=api_version, header=True))
+            return _alter_configs_response(_TOPIC, 'topic-a')
+
+        broker.respond_fn(AlterConfigsRequest, alter_handler)
+        with pytest.raises(TopicAuthorizationFailedError):
+            admin.alter_configs(
+                [ConfigResource('TOPIC', 'topic-a', {'retention.ms': '60000'})],
+                raise_on_unknown=False, incremental=False)
+        assert altered == []
+
+    @pytest.mark.parametrize("config_filter", ['all', 'modified', 'dynamic'])
+    def test_successful_empty_result_is_preserved(self, broker, admin,
+                                                 config_filter):
+        broker.respond(DescribeConfigsRequest,
+                       _describe_configs_response(_TOPIC, 'topic-a', []))
+        assert admin.describe_configs(
+            [ConfigResource('TOPIC', 'topic-a', ['__no_such_config__'])],
+            config_filter=config_filter) == {'topic': {'topic-a': {}}}
+
+    def test_successful_config_value_is_preserved(self, broker, admin):
+        broker.respond(DescribeConfigsRequest, _describe_configs_response(
+            _TOPIC, 'topic-a', [
+                ('retention.ms', '60000', _SRC_DYNAMIC_TOPIC, False)]))
+        result = admin.describe_configs([ConfigResource('TOPIC', 'topic-a')])
+        assert result['topic']['topic-a']['retention.ms']['value'] == '60000'
+
+    @pytest.mark.parametrize("version", range(
+        DescribeConfigsResponse.min_version,
+        DescribeConfigsResponse.max_version + 1))
+    def test_wire_resource_errors_raise_at_each_version(self, version):
+        response = _describe_config_error(
+            _TOPIC, 'missing-topic', UnknownTopicOrPartitionError,
+            'unknown topic')
+        decoded = DescribeConfigsResponse.decode(
+            response.encode(version=version), version=version)
+        with pytest.raises(UnknownTopicOrPartitionError):
+            ConfigAdminMixin._describe_configs_process_responses([decoded])

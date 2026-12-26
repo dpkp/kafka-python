@@ -141,6 +141,11 @@ class ConfigAdminMixin:
         ret = defaultdict(dict)
         for response in responses:
             for result in response.results:
+                error_type = Errors.for_code(result.error_code)
+                if error_type is not Errors.NoError:
+                    detail = result.error_message or error_type.__name__
+                    raise error_type(
+                        f"DescribeConfigsRequest failed for {result.resource_name}: {detail}")
                 resource_type = ConfigResourceType(result.resource_type)
                 resource_configs = {}
                 for config_struct in result.configs:
@@ -185,6 +190,9 @@ class ConfigAdminMixin:
 
         Returns:
             dict of {resource_type (str): {resource_name (str): {config_key: {config data}}}}
+
+        Raises:
+            KafkaError: If any resource response reports a non-zero error code.
         """
         return self._net.run(
             self._async_describe_configs, config_resources, include_synonyms, config_filter)
