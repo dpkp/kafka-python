@@ -21,7 +21,7 @@ from kafka.protocol.admin import (
     ListPartitionReassignmentsRequest,
 )
 from kafka.protocol.consumer import (
-    ListOffsetsRequest, IsolationLevel, OffsetSpec, OffsetTimestamp,
+    ListOffsetsRequest, IsolationLevel, OffsetSpec, OffsetTimestamp, UNKNOWN_OFFSET,
 )
 from kafka.structs import TopicPartition, OffsetAndTimestamp
 from kafka.util import Timer
@@ -510,9 +510,14 @@ class PartitionAdminMixin:
                 if err is not Errors.NoError:
                     raise err(
                         "ListOffsetsRequest failed for %s: %s" % (tp, err.__name__))
+                if response.API_VERSION == 0:
+                    offsets = partition.old_style_offsets
+                    offset = offsets[0] if offsets else UNKNOWN_OFFSET
+                else:
+                    offset = partition.offset
                 leader_epoch = getattr(partition, 'leader_epoch', -1)
                 results[tp] = OffsetAndTimestamp(
-                    offset=partition.offset,
+                    offset=offset,
                     timestamp=partition.timestamp,
                     leader_epoch=leader_epoch if leader_epoch >= 0 else None,
                 )

@@ -3,6 +3,7 @@ import uuid
 import pytest
 
 from kafka.admin import OffsetSpec, KafkaAdminClient
+from kafka.admin._partitions import PartitionAdminMixin
 from kafka.errors import (
     InvalidPartitionsError,
     NotLeaderForPartitionError,
@@ -667,6 +668,102 @@ class TestListPartitionOffsetsMockBroker:
         )
 
         assert captured['request'].isolation_level == 1
+
+
+
+class TestLegacyListPartitionOffsets:
+    @pytest.mark.parametrize("broker", [(0, 10, 0)], indirect=True)
+    @pytest.mark.parametrize("spec,wire_offsets,expected_offset", [
+        (OffsetSpec.EARLIEST, [0], 0),
+        (OffsetSpec.LATEST, [42], 42),
+        (1234, [12], 12),
+        (0, [], -1),
+    ], ids=['earliest-zero', 'latest', 'timestamp', 'no-matching-offset'])
+    def test_v0_returns_broker_offset(self, broker, admin, spec, wire_offsets,
+                                      expected_offset):
+        _set_metadata_for_topic(broker, 'topic-a', num_partitions=1)
+        captured = {}
+        topic_type = ListOffsetsResponse.ListOffsetsTopicResponse
+        partition_type = topic_type.ListOffsetsPartitionResponse
+
+        def handler(api_key, api_version, correlation_id, request_bytes):
+            captured['version'] = api_version
+            req = ListOffsetsRequest.decode(
+                request_bytes, version=api_version, header=True)
+            captured['request'] = req
+            return ListOffsetsResponse(topics=[
+                topic_type(name=t.name, partitions=[
+                    partition_type(partition_index=p.partition_index,
+                                   error_code=0,
+                                   old_style_offsets=wire_offsets)
+                    for p in t.partitions])
+                for t in req.topics])
+
+        broker.respond_fn(ListOffsetsRequest, handler)
+        tp = TopicPartition('topic-a', 0)
+        result = admin.list_partition_offsets({tp: spec})
+        assert captured['version'] == 0
+        part = captured['request'].topics[0].partitions[0]
+        assert part.max_num_offsets == 1
+        assert part.timestamp == spec
+        assert result == {tp: OffsetAndTimestamp(expected_offset, -1, None)}
+
+    @pytest.mark.parametrize("broker", [(0, 10, 0)], indirect=True)
+    def test_v0_keeps_each_partition_offset(self, broker, admin):
+        _set_metadata_for_topic(broker, 'topic-a', num_partitions=2)
+        topic_type = ListOffsetsResponse.ListOffsetsTopicResponse
+        partition_type = topic_type.ListOffsetsPartitionResponse
+        offsets = {0: 10, 1: 42}
+
+        def handler(api_key, api_version, correlation_id, request_bytes):
+            assert api_version == 0
+            req = ListOffsetsRequest.decode(
+                request_bytes, version=api_version, header=True)
+            return ListOffsetsResponse(topics=[
+                topic_type(name=t.name, partitions=[
+                    partition_type(partition_index=p.partition_index,
+                                   error_code=0,
+                                   old_style_offsets=[offsets[p.partition_index]])
+                    for p in t.partitions])
+                for t in req.topics])
+
+        broker.respond_fn(ListOffsetsRequest, handler)
+        tp0, tp1 = TopicPartition('topic-a', 0), TopicPartition('topic-a', 1)
+        result = admin.list_partition_offsets({
+            tp0: OffsetSpec.EARLIEST, tp1: OffsetSpec.LATEST})
+        assert result == {tp0: OffsetAndTimestamp(10, -1, None),
+                          tp1: OffsetAndTimestamp(42, -1, None)}
+
+    @pytest.mark.parametrize("broker", [(0, 10, 0)], indirect=True)
+    def test_v0_partition_error_still_raises(self, broker, admin):
+        _set_metadata_for_topic(broker, 'topic-a', num_partitions=1)
+        topic_type = ListOffsetsResponse.ListOffsetsTopicResponse
+        partition_type = topic_type.ListOffsetsPartitionResponse
+        broker.respond(ListOffsetsRequest, ListOffsetsResponse(topics=[
+            topic_type(name='topic-a', partitions=[
+                partition_type(partition_index=0,
+                               error_code=UnknownTopicOrPartitionError.errno,
+                               old_style_offsets=[])])]))
+        with pytest.raises(UnknownTopicOrPartitionError):
+            admin.list_partition_offsets({
+                TopicPartition('topic-a', 0): OffsetSpec.LATEST})
+
+    @pytest.mark.parametrize("version", range(
+        ListOffsetsResponse.min_version, ListOffsetsResponse.max_version + 1))
+    def test_wire_versions_keep_offset_and_zero_values(self, version):
+        topic_type = ListOffsetsResponse.ListOffsetsTopicResponse
+        partition_type = topic_type.ListOffsetsPartitionResponse
+        response = ListOffsetsResponse(throttle_time_ms=0, topics=[
+            topic_type(name='topic-a', partitions=[
+                partition_type(partition_index=0, error_code=0,
+                               old_style_offsets=[42] if version == 0 else [],
+                               offset=42, timestamp=0, leader_epoch=0)])])
+        decoded = ListOffsetsResponse.decode(response.encode(version=version),
+                                             version=version)
+        result = PartitionAdminMixin._list_partition_offsets_process_response(
+            decoded)
+        assert result == {TopicPartition('topic-a', 0): OffsetAndTimestamp(
+            42, -1 if version == 0 else 0, 0 if version >= 4 else None)}
 
 
 def _delete_records_response(per_partition):
