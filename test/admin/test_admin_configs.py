@@ -641,3 +641,82 @@ class TestIncrementalAlterConfigsMockBroker:
 
         assert 'topic' in result
         assert 'bad value' in result['topic']['topic-a']
+
+
+class TestResetConfigsDefaultSelector:
+    @staticmethod
+    def _modified_configs():
+        return [
+            ('retention.ms', '3600000', _SRC_DYNAMIC_TOPIC, False),
+            ('segment.bytes', '1048576', _SRC_DYNAMIC_TOPIC, False),
+            ('cleanup.policy', 'delete', _SRC_DEFAULT, False),
+        ]
+
+    @pytest.mark.parametrize('configs', [None, [], {}], ids=['omitted', 'list', 'dict'])
+    @pytest.mark.parametrize('incremental', [None, True], ids=['automatic', 'explicit'])
+    def test_full_reset_deletes_modified_keys(self, broker, admin, configs, incremental):
+        for _ in range(2):  # validation, then discovery of keys to reset
+            broker.respond(DescribeConfigsRequest, _describe_configs_response(
+                _TOPIC, 'topic-a', self._modified_configs()))
+        captured = {}
+        broker.respond_fn(IncrementalAlterConfigsRequest, _capture_incremental_alter(captured))
+
+        result = admin.reset_configs(
+            [ConfigResource('TOPIC', 'topic-a', configs)], incremental=incremental)
+
+        assert _sent_incremental(captured) == {
+            'retention.ms': (AlterConfigOp.DELETE.value, None),
+            'segment.bytes': (AlterConfigOp.DELETE.value, None),
+        }
+        assert captured['request'].validate_only is False
+        assert result == {'topic': {'topic-a': 'OK'}}
+
+    @pytest.mark.parametrize('modified', [False, True])
+    def test_omitted_selector_validate_only(self, broker, admin, modified):
+        configs = self._modified_configs() if modified else []
+        for _ in range(2):
+            broker.respond(DescribeConfigsRequest, _describe_configs_response(
+                _TOPIC, 'topic-a', configs))
+        captured = {}
+        broker.respond_fn(IncrementalAlterConfigsRequest, _capture_incremental_alter(captured))
+
+        admin.reset_configs([ConfigResource('TOPIC', 'topic-a')], validate_only=True)
+
+        assert captured['request'].validate_only is True
+        expected = {'retention.ms', 'segment.bytes'} if modified else set()
+        assert set(_sent_incremental(captured)) == expected
+
+    @pytest.mark.parametrize('configs', [['retention.ms'], {'retention.ms': 'ignored'}])
+    def test_partial_reset_keeps_other_keys(self, broker, admin, configs):
+        broker.respond(DescribeConfigsRequest, _describe_configs_response(
+            _TOPIC, 'topic-a', self._modified_configs()))
+        captured = {}
+        broker.respond_fn(IncrementalAlterConfigsRequest, _capture_incremental_alter(captured))
+
+        admin.reset_configs([ConfigResource('TOPIC', 'topic-a', configs)])
+
+        assert _sent_incremental(captured) == {
+            'retention.ms': (AlterConfigOp.DELETE.value, None),
+        }
+
+    def test_omitted_selector_legacy_reset(self, broker, admin):
+        broker.respond(DescribeConfigsRequest, _describe_configs_response(
+            _TOPIC, 'topic-a', self._modified_configs()))
+        captured = {}
+        broker.respond_fn(AlterConfigsRequest, _capture_alter(captured))
+
+        admin.reset_configs([ConfigResource('TOPIC', 'topic-a')], incremental=False)
+
+        assert _sent_configs(captured) == {}
+
+    def test_omitted_selector_reports_broker_rejection(self, broker, admin):
+        for _ in range(2):
+            broker.respond(DescribeConfigsRequest, _describe_configs_response(
+                _TOPIC, 'topic-a', self._modified_configs()))
+        broker.respond(IncrementalAlterConfigsRequest, _incremental_alter_configs_response([
+            (_TOPIC, 'topic-a', InvalidConfigurationError.errno, 'reset rejected'),
+        ]))
+
+        result = admin.reset_configs([ConfigResource('TOPIC', 'topic-a')])
+
+        assert 'reset rejected' in result['topic']['topic-a']
