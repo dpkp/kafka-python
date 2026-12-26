@@ -2,7 +2,7 @@ import pytest
 
 from kafka.admin import (
     GroupState, GroupType, MemberToRemove,
-    OffsetTimestamp,
+    OffsetSpec, OffsetTimestamp,
 )
 import kafka.errors as Errors
 from kafka.errors import (
@@ -720,6 +720,99 @@ class TestResetGroupOffsetsMockBroker:
         # Offset not clamped; existing metadata/leader_epoch preserved.
         assert committed[tp] == (42, 'm', 3)
         assert result[tp]['offset'] == 42
+
+    @pytest.mark.parametrize("targets,expected_offsets", [
+        ({0: 42}, {0: 42}),
+        ({0: 9999}, {0: 100}),
+        ({0: 5}, {0: 10}),
+        ({0: OffsetSpec.EARLIEST}, {0: 10}),
+        ({0: OffsetTimestamp(1234)}, {0: 30}),
+        ({0: 42, 1: OffsetSpec.LATEST}, {0: 42, 1: 100}),
+    ], ids=['explicit', 'above-latest', 'below-earliest', 'spec',
+            'timestamp', 'mixed'])
+    def test_reset_targets_can_be_reused(self, broker, admin, targets,
+                                        expected_offsets):
+        _set_metadata_for_topic(broker, 'topic-a', num_partitions=2)
+        admin._manager.cluster._coordinators[(CoordinatorType.GROUP, 'g1')] = 0
+        specs = {TopicPartition('topic-a', p): target
+                 for p, target in targets.items()}
+        original = dict(specs)
+        expected = {TopicPartition('topic-a', p):
+                    {'error': NoError, 'offset': offset}
+                    for p, offset in expected_offsets.items()}
+        commits = []
+
+        def commit_handler(api_key, api_version, correlation_id, request_bytes):
+            req = OffsetCommitRequest.decode(
+                request_bytes, version=api_version, header=True)
+            commits.append({
+                TopicPartition(t.name, p.partition_index):
+                (p.committed_offset, p.committed_metadata,
+                 p.committed_leader_epoch)
+                for t in req.topics for p in t.partitions})
+            return _offset_commit_response([
+                (t.name, p.partition_index, 0)
+                for t in req.topics for p in t.partitions])
+
+        def fetch_handler(api_key, api_version, correlation_id, request_bytes):
+            req = OffsetFetchRequest.decode(
+                request_bytes, version=api_version, header=True)
+            return _offset_fetch_response([
+                (t.name, p, 50, 'meta', 3)
+                for g in req.groups for t in g.topics
+                for p in t.partition_indexes])
+
+        def bounds_handler(api_key, api_version, correlation_id, request_bytes):
+            req = ListOffsetsRequest.decode(
+                request_bytes, version=api_version, header=True)
+            offsets = {-2: 10, -1: 100, 1234: 30}
+            return _list_offsets_response([
+                (t.name, p.partition_index, offsets[p.timestamp], -1, 0)
+                for t in req.topics for p in t.partitions])
+
+        results = []
+        for _ in range(2):
+            broker.respond_fn(OffsetFetchRequest, fetch_handler)
+            broker.respond_fn(ListOffsetsRequest, bounds_handler)
+            broker.respond_fn(ListOffsetsRequest, bounds_handler)
+            if any(isinstance(target, (OffsetSpec, OffsetTimestamp))
+                   for target in targets.values()):
+                broker.respond_fn(ListOffsetsRequest, bounds_handler)
+            broker.respond_fn(OffsetCommitRequest, commit_handler)
+            results.append(admin.reset_group_offsets('g1', specs))
+
+        assert results == [expected, expected]
+        assert specs == original
+        expected_commit = {tp: (value['offset'], 'meta', 3)
+                           for tp, value in expected.items()}
+        assert commits == [expected_commit, expected_commit]
+
+    @pytest.mark.parametrize("explicit_first", [True, False])
+    def test_invalid_reset_target_keeps_input(self, broker, admin,
+                                             explicit_first):
+        targets = [(TopicPartition('topic-a', 0), 42),
+                   (TopicPartition('topic-a', 1), 'earliest')]
+        if not explicit_first:
+            targets.reverse()
+        specs = dict(targets)
+        original = dict(specs)
+        with pytest.raises(TypeError, match='Unsupported reset target'):
+            admin.reset_group_offsets('g1', specs)
+        assert specs == original
+
+    def test_broker_error_keeps_reset_targets(self, broker, admin):
+        admin._manager.cluster._coordinators[(CoordinatorType.GROUP, 'g1')] = 0
+        group = OffsetFetchResponse.OffsetFetchResponseGroup
+        broker.respond(OffsetFetchRequest, OffsetFetchResponse(
+            throttle_time_ms=0, error_code=0, topics=[],
+            groups=[group(group_id='g1',
+                          error_code=Errors.GroupAuthorizationFailedError.errno,
+                          topics=[])]))
+        specs = {TopicPartition('topic-a', 0): 42}
+        original = dict(specs)
+        with pytest.raises(Errors.GroupAuthorizationFailedError):
+            admin.reset_group_offsets('g1', specs)
+        assert specs == original
 
     def test_empty_input_noop(self, broker, admin):
         assert admin.reset_group_offsets('g1', {}) == {}
