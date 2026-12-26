@@ -53,15 +53,15 @@ class Socks5ProxyProtocol(KafkaTCPProxy):
                 self._state = KafkaTCPProxyStates.REQUEST_SUBMIT
             elif buf[1:2] == b"\x02":
                 # Username/password authentication selected
-                userlen = len(self._proxy_url.username)
-                passlen = len(self._proxy_url.password)
+                username = self._proxy_url.username.encode()
+                password = self._proxy_url.password.encode()
                 self._transport.write(struct.pack(
-                    "!bb{}sb{}s".format(userlen, passlen),
+                    "!BB{}sB{}s".format(len(username), len(password)),
                     1,  # version
-                    userlen,
-                    self._proxy_url.username.encode(),
-                    passlen,
-                    self._proxy_url.password.encode(),
+                    len(username),
+                    username,
+                    len(password),
+                    password,
                 ))
                 self._state = KafkaTCPProxyStates.AUTHENTICATING
             else:
@@ -105,7 +105,7 @@ class Socks5ProxyProtocol(KafkaTCPProxy):
             if addr_type == 3:
                 # len + domain name (no null terminator)
                 self._transport.write(struct.pack(
-                    "!b{}s".format(addr_len),
+                    "!B{}s".format(addr_len),
                     addr_len,
                     self._host.encode('ascii'),
                 ))
@@ -135,11 +135,16 @@ class Socks5ProxyProtocol(KafkaTCPProxy):
                 return False
             if self._buf[0:2] == b"\x00\x01":
                 addrbytes = 4
-            elif self._buf[0:2] == b"\x00\x05":
+            elif self._buf[0:2] == b"\x00\x03":
+                # domain name, starts with its length
+                if len(self._buf) < 3:
+                    return False
+                addrbytes = 1 + self._buf[2]
+            elif self._buf[0:2] == b"\x00\x04":
                 addrbytes = 16
             else:
-                log.error("Unrecognized remote address type %r", buf[1:2])
-                raise KafkaConnectionError("Unrecognized remote address type %r", self._buf[1:2])
+                log.error("Unrecognized remote address type %r", self._buf[1:2])
+                raise KafkaConnectionError("Unrecognized remote address type %r" % self._buf[1:2])
             try:
                 self._read_buf(2 + addrbytes + 2)  # header + address + port
             except IndexError:

@@ -3,6 +3,8 @@ import struct
 
 from unittest.mock import MagicMock
 
+import pytest
+
 from kafka.net.proxy import KafkaTCPProxy, KafkaTCPProxyStates
 from kafka.net.socks5 import Socks5ProxyProtocol
 
@@ -10,6 +12,10 @@ from kafka.net.socks5 import Socks5ProxyProtocol
 # SOCKS5 reply granting a CONNECT to an IPv4 endpoint:
 # VER=05 REP=00 RSV=00 ATYP=01(ipv4) + 4 addr bytes + 2 port bytes.
 _GRANT_IPV4 = b'\x05\x00\x00\x01' + b'\x7f\x00\x00\x01' + struct.pack('!H', 0)
+# ATYP=03(domain name) + 1 length byte + name + 2 port bytes.
+_GRANT_DOMAIN = b'\x05\x00\x00\x03' + b'\x05proxy' + struct.pack('!H', 0)
+# ATYP=04(ipv6) + 16 addr bytes + 2 port bytes.
+_GRANT_IPV6 = b'\x05\x00\x00\x04' + socket.inet_pton(socket.AF_INET6, '::1') + struct.pack('!H', 0)
 
 
 def _connect(net, url, target):
@@ -59,6 +65,23 @@ class TestSocks5NoAuth:
         assert proxy._state == KafkaTCPProxyStates.COMPLETE
         assert proxy._connect_future.succeeded()
 
+    @pytest.mark.parametrize('grant', [_GRANT_IPV4, _GRANT_DOMAIN, _GRANT_IPV6], ids=['ipv4', 'domain', 'ipv6'])
+    def test_reply_address_types(self, net, grant):
+        proxy, _ = _connect(net, 'socks5://proxy:1080', self.TARGET)
+        proxy.data_received(b'\x05\x00')
+        proxy.data_received(grant)
+        assert proxy._state == KafkaTCPProxyStates.COMPLETE
+        assert proxy._connect_future.succeeded()
+
+    def test_unrecognized_reply_address_type(self, net):
+        proxy, _ = _connect(net, 'socks5://proxy:1080', self.TARGET)
+        proxy.data_received(b'\x05\x00')
+        proxy.data_received(b'\x05\x00')  # granted; the address follows in the next read
+        proxy.data_received(b'\x00\x05')
+        assert proxy._connect_future.failed()
+        assert str(proxy._connect_future.exception).endswith("Unrecognized remote address type b'\\x05'")
+        assert proxy._state == KafkaTCPProxyStates.DISCONNECTED
+
     def test_request_rejected(self, net):
         proxy, _ = _connect(net, 'socks5://proxy:1080', self.TARGET)
         proxy.data_received(b'\x05\x00')
@@ -101,6 +124,14 @@ class TestSocks5UserPass:
         proxy.data_received(_GRANT_IPV4)
         assert proxy._connect_future.succeeded()
 
+    @pytest.mark.parametrize('username, password', [('user', 'p' * 200), ('u' * 200, 'pass'), ('j\u00fcrgen', 'pa\u00df')],
+                             ids=['long password', 'long username', 'non-ascii'])
+    def test_auth_long_or_non_ascii(self, net, username, password):
+        proxy, sent = _connect(net, 'socks5://%s:%s@proxy:1080' % (username, password), self.TARGET)
+        proxy.data_received(b'\x05\x02')
+        user, passwd = username.encode('utf-8'), password.encode('utf-8')
+        assert sent[-1] == b'\x01' + bytes([len(user)]) + user + bytes([len(passwd)]) + passwd
+
     def test_auth_failure(self, net):
         proxy, _ = _connect(net, 'socks5://user:pass@proxy:1080', self.TARGET)
         proxy.data_received(b'\x05\x02')
@@ -133,15 +164,22 @@ class TestSocks5AddressEncoding:
         expected = b'\x05\x01\x00\x03' + bytes([len('example.com')]) + b'example.com' + struct.pack('!H', 9092)
         assert req == expected
 
+    def test_remote_lookup_long_domain(self, net):
+        host = '.'.join(['a' * 60] * 3)
+        target = (socket.AF_UNSPEC, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', (host, 9092))
+        req = self._request_after_select(net, 'socks5h://proxy:1080', target)
+        assert req == b'\x05\x01\x00\x03' + bytes([len(host)]) + host.encode('ascii') + struct.pack('!H', 9092)
+
 
 class TestSocks5Fragmented:
     TARGET = (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('1.2.3.4', 9092))
 
-    def test_byte_by_byte_delivery(self, net):
+    @pytest.mark.parametrize('grant', [_GRANT_IPV4, _GRANT_DOMAIN, _GRANT_IPV6], ids=['ipv4', 'domain', 'ipv6'])
+    def test_byte_by_byte_delivery(self, net, grant):
         # The sans-IO invariant: the state machine must buffer across arbitrarily
         # fragmented data_received calls, not assume a whole message per read.
         proxy, _ = _connect(net, 'socks5://proxy:1080', self.TARGET)
-        stream = b'\x05\x00' + _GRANT_IPV4  # method-select reply, then CONNECT grant
+        stream = b'\x05\x00' + grant  # method-select reply, then CONNECT grant
         for byte in stream:
             assert not proxy._connect_future.is_done
             proxy.data_received(bytes([byte]))
