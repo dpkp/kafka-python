@@ -1,3 +1,4 @@
+import threading
 import uuid
 
 import pytest
@@ -159,7 +160,7 @@ def test_topic_not_ready_reason_ready():
 
 
 # ---------------------------------------------------------------------------
-# wait_for_topics (mocks describe_topics; does not hit the network)
+# wait_for_topics (mocks metadata lookup; does not hit the network)
 # ---------------------------------------------------------------------------
 
 
@@ -178,20 +179,18 @@ def test_wait_for_topics_empty_list_returns_immediately():
     admin.wait_for_topics([])
 
 
-def test_wait_for_topics_ready_on_first_call(monkeypatch):
-    admin = _bare_admin()
+def test_wait_for_topics_ready_on_first_call(monkeypatch, admin):
     calls = []
-    def fake_describe_topics(topics):
+    async def fake_metadata(topics, timeout_ms=None):
         calls.append(topics)
-        return [_ready_topic(name=t, num_partitions=2) for t in topics]
-    monkeypatch.setattr(admin, 'describe_topics', fake_describe_topics)
+        return {'topics': [_ready_topic(name=t, num_partitions=2) for t in topics]}
+    monkeypatch.setattr(admin, '_get_cluster_metadata', fake_metadata)
     admin.wait_for_topics(['foo', 'bar'], timeout_ms=1000)
     assert len(calls) == 1
     assert set(calls[0]) == {'foo', 'bar'}
 
 
-def test_wait_for_topics_becomes_ready_after_retry(monkeypatch):
-    admin = _bare_admin()
+def test_wait_for_topics_becomes_ready_after_retry(monkeypatch, admin):
     responses = [
         # First call: topic missing
         [],
@@ -201,36 +200,34 @@ def test_wait_for_topics_becomes_ready_after_retry(monkeypatch):
         # Third call: ready
         [_ready_topic(name='foo')],
     ]
-    def fake_describe_topics(topics):
-        return responses.pop(0)
-    monkeypatch.setattr(admin, 'describe_topics', fake_describe_topics)
+    async def fake_metadata(topics, timeout_ms=None):
+        return {'topics': responses.pop(0)}
+    monkeypatch.setattr(admin, '_get_cluster_metadata', fake_metadata)
     admin.wait_for_topics(['foo'], timeout_ms=5000)
     assert responses == []  # all three calls consumed
 
 
-def test_wait_for_topics_timeout(monkeypatch):
-    admin = _bare_admin()
-    def fake_describe_topics(topics):
-        return [{'name': 'foo', 'error_code': 3, 'partitions': []}]
-    monkeypatch.setattr(admin, 'describe_topics', fake_describe_topics)
+def test_wait_for_topics_timeout(monkeypatch, admin):
+    async def fake_metadata(topics, timeout_ms=None):
+        return {'topics': [{'name': 'foo', 'error_code': 3, 'partitions': []}]}
+    monkeypatch.setattr(admin, '_get_cluster_metadata', fake_metadata)
     with pytest.raises(KafkaTimeoutError) as exc_info:
         admin.wait_for_topics(['foo'], timeout_ms=200)
     assert 'foo' in str(exc_info.value)
     assert 'UnknownTopicOrPartitionError' in str(exc_info.value)
 
 
-def test_wait_for_topics_describe_exception_keeps_retrying(monkeypatch):
-    """A transient exception from describe_topics should be logged and
+def test_wait_for_topics_describe_exception_keeps_retrying(monkeypatch, admin):
+    """A transient metadata exception should be logged and
     retried, not propagated - otherwise a flaky broker could turn a
     recoverable wait into a hard failure."""
-    admin = _bare_admin()
     state = {'calls': 0}
-    def fake_describe_topics(topics):
+    async def fake_metadata(topics, timeout_ms=None):
         state['calls'] += 1
         if state['calls'] == 1:
             raise RuntimeError('transient')
-        return [_ready_topic(name=t) for t in topics]
-    monkeypatch.setattr(admin, 'describe_topics', fake_describe_topics)
+        return {'topics': [_ready_topic(name=t) for t in topics]}
+    monkeypatch.setattr(admin, '_get_cluster_metadata', fake_metadata)
     admin.wait_for_topics(['foo'], timeout_ms=5000)
     assert state['calls'] == 2
 
@@ -342,3 +339,95 @@ class TestTopicIdAdmin:
         assert captured['version'] >= 7
         # to_dict() stringifies the UUID; compare via uuid.UUID round-trip.
         assert uuid.UUID(result['topics'][0]['topic_id']) == u
+
+
+@pytest.mark.parametrize('backend', ['selector', 'asyncio'])
+class TestWaitForTopicsDeadline:
+    @staticmethod
+    def _admin(broker, backend):
+        return KafkaAdminClient(
+            kafka_client=broker.client_factory(), net=backend,
+            bootstrap_servers='%s:%d' % (broker.host, broker.port),
+            request_timeout_ms=1000, default_api_timeout_ms=2000)
+
+    @staticmethod
+    def _ready_metadata(broker):
+        Topic = MetadataResponse.MetadataResponseTopic
+        Partition = Topic.MetadataResponsePartition
+        broker.set_metadata(topics=[Topic(
+            name='wait-topic', error_code=0, partitions=[Partition(
+                error_code=0, partition_index=0, leader_id=broker.node_id,
+                replica_nodes=[broker.node_id], isr_nodes=[broker.node_id])])])
+
+    @staticmethod
+    def _capture_metadata(admin, monkeypatch):
+        requests = []
+        original_send = admin._manager.send
+        def send(request, *args, **kwargs):
+            if isinstance(request, MetadataRequest):
+                requests.append(request)
+            return original_send(request, *args, **kwargs)
+        monkeypatch.setattr(admin._manager, 'send', send)
+        return requests
+
+    def test_delayed_ready_response_obeys_deadline(self, broker, backend):
+        with self._admin(broker, backend) as admin:
+            self._ready_metadata(broker)
+            # First prove the fixture is valid without a delay.
+            assert admin.describe_topics(['wait-topic'])[0]['partitions'][0]['leader_id'] == broker.node_id
+            delivered = threading.Event()
+            decoded = []
+            async def delayed(api_key, version, correlation_id, request_bytes):
+                request = MetadataRequest.decode(request_bytes, version=version, header=True)
+                decoded.append([topic.name for topic in request.topics])
+                await admin._net.sleep(0.2)
+                delivered.set()
+                return broker._metadata_response
+            broker.respond_fn(MetadataRequest, delayed)
+
+            with pytest.raises(KafkaTimeoutError, match='wait-topic'):
+                admin.wait_for_topics(['wait-topic'], timeout_ms=30)
+
+            assert decoded == [['wait-topic']]
+            assert not delivered.is_set()
+            # The read is not cancelled. Its late response must drain normally,
+            # without restarting polling or poisoning subsequent metadata reads.
+            assert delivered.wait(2)
+            assert admin.describe_topics(['wait-topic'])[0]['name'] == 'wait-topic'
+            assert decoded == [['wait-topic']]
+            assert admin._client.in_flight_request_count() == 0
+
+    def test_no_second_query_after_polling_budget_expires(self, broker, backend, monkeypatch):
+        with self._admin(broker, backend) as admin:
+            broker.set_metadata(topics=[])
+            assert admin.describe_topics(['wait-topic']) == []
+            requests = self._capture_metadata(admin, monkeypatch)
+
+            with pytest.raises(KafkaTimeoutError, match='wait-topic'):
+                admin.wait_for_topics(['wait-topic'], timeout_ms=30)
+
+            assert len(requests) == 1
+
+    def test_zero_budget_does_not_query_metadata(self, broker, backend, monkeypatch):
+        with self._admin(broker, backend) as admin:
+            requests = self._capture_metadata(admin, monkeypatch)
+
+            with pytest.raises(KafkaTimeoutError, match='wait-topic'):
+                admin.wait_for_topics(['wait-topic'], timeout_ms=0)
+
+            assert requests == []
+
+    def test_response_within_budget_is_accepted(self, broker, backend):
+        with self._admin(broker, backend) as admin:
+            self._ready_metadata(broker)
+            decoded = []
+            async def delayed(api_key, version, correlation_id, request_bytes):
+                request = MetadataRequest.decode(request_bytes, version=version, header=True)
+                decoded.append([topic.name for topic in request.topics])
+                await admin._net.sleep(0.01)
+                return broker._metadata_response
+            broker.respond_fn(MetadataRequest, delayed)
+
+            admin.wait_for_topics(['wait-topic'], timeout_ms=1000)
+
+            assert decoded == [['wait-topic']]

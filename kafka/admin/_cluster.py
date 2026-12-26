@@ -31,7 +31,7 @@ class ClusterAdminMixin:
     """Mixin providing cluster management methods for KafkaAdminClient."""
     _manager: KafkaConnectionManager
 
-    async def _get_cluster_metadata(self, topics):
+    async def _get_cluster_metadata(self, topics, timeout_ms=None):
         """topics = [] for no topics, None for all. Items may be topic-name
         strings or :class:`uuid.UUID` topic ids (KIP-516, requires broker
         >= 2.8 / MetadataRequest v12+)."""
@@ -50,7 +50,11 @@ class ClusterAdminMixin:
             include_cluster_authorized_operations=True,
             include_topic_authorized_operations=True,
         )
-        response = await self._manager.send(request)
+        future = self._manager.send(request)
+        if timeout_ms is None:
+            response = await future
+        else:
+            response = await self._net.await_for(future, timeout_ms)
         metadata = response.to_dict()
         self._process_acl_operations(metadata)
         for topic in metadata['topics']:
