@@ -191,8 +191,10 @@ class TopicAdminMixin:
     async def _async_wait_for_topics(self, topic_names, timeout_ms):
         deadline = time.monotonic() + (timeout_ms / 1000.0)
         pending = {name: 'not yet queried' for name in topic_names}
-        while time.monotonic() < deadline:
-            remaining_ms = max(0.0, (deadline - time.monotonic()) * 1000)
+        while True:
+            remaining_ms = (deadline - time.monotonic()) * 1000
+            if remaining_ms <= 0:
+                break
             try:
                 metadata = await self._get_cluster_metadata(
                     topic_names, timeout_ms=remaining_ms)

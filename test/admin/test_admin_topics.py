@@ -1,9 +1,11 @@
 import threading
+from types import SimpleNamespace
 import uuid
 
 import pytest
 
 from kafka.admin import KafkaAdminClient, NewTopic, NewPartitions
+import kafka.admin._topics as topics_module
 from kafka.errors import KafkaTimeoutError, UnknownTopicOrPartitionError
 from kafka.protocol.admin import (
     CreateTopicsRequest,
@@ -431,3 +433,23 @@ class TestWaitForTopicsDeadline:
             admin.wait_for_topics(['wait-topic'], timeout_ms=1000)
 
             assert decoded == [['wait-topic']]
+
+
+@pytest.mark.parametrize('backend', ['selector', 'asyncio'])
+class TestWaitForTopicsExpiredBudget:
+    def test_lookup_never_receives_an_expired_budget(self, broker, backend, monkeypatch):
+        with TestWaitForTopicsDeadline._admin(broker, backend) as admin:
+            ticks = iter([0.0, 0.099, 0.101, 0.101])
+            monkeypatch.setattr(topics_module, 'time', SimpleNamespace(
+                monotonic=lambda: next(ticks, 0.101)))
+            budgets = []
+            async def metadata(topics, timeout_ms=None):
+                budgets.append(timeout_ms)
+                return {'topics': []}
+            monkeypatch.setattr(admin, '_get_cluster_metadata', metadata)
+
+            with pytest.raises(KafkaTimeoutError, match='wait-topic'):
+                admin._net.run(admin._async_wait_for_topics, ['wait-topic'], 100)
+
+            assert budgets
+            assert all(budget > 0 for budget in budgets)
