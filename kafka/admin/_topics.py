@@ -162,8 +162,9 @@ class TopicAdminMixin:
         CreateTopicsResponse only confirms that the broker accepted the create
         request; propagating the new topics into the broker's metadata cache --
         and electing a leader for every partition -- can lag behind, especially
-        on KRaft clusters. This method polls :meth:`describe_topics` at a fixed
-        interval until every requested topic both:
+        on KRaft clusters. This method polls cluster metadata at intervals of up to 100 ms,
+        bounding metadata waits and polling sleeps by the remaining timeout,
+        until every requested topic both:
 
           - is returned with ``error_code == 0``, and
           - has ``error_code == 0`` and a leader assigned (``leader_id >= 0``)
@@ -183,13 +184,23 @@ class TopicAdminMixin:
         if not topic_names:
             return
         topic_names = list(topic_names)
+        return self._net.run(
+            self._async_wait_for_topics, topic_names, timeout_ms,
+            timeout_ms=timeout_ms)
+
+    async def _async_wait_for_topics(self, topic_names, timeout_ms):
         deadline = time.monotonic() + (timeout_ms / 1000.0)
         pending = {name: 'not yet queried' for name in topic_names}
         while True:
+            remaining_ms = (deadline - time.monotonic()) * 1000
+            if remaining_ms <= 0:
+                break
             try:
-                topics = self.describe_topics(topics=topic_names)
+                metadata = await self._get_cluster_metadata(
+                    topic_names, timeout_ms=remaining_ms)
+                topics = metadata['topics']
             except Exception as exc:
-                log.debug('describe_topics failed while waiting for topic visibility: %s', exc)
+                log.debug('Metadata query failed while waiting for topic visibility: %s', exc)
                 topics = []
             by_name = {t.get('name'): t for t in topics}
             pending = {}
@@ -197,12 +208,16 @@ class TopicAdminMixin:
                 reason = self._topic_not_ready_reason(by_name.get(name))
                 if reason is not None:
                     pending[name] = reason
+            remaining = deadline - time.monotonic()
             if not pending:
-                return
-            if time.monotonic() >= deadline:
-                raise Errors.KafkaTimeoutError(
-                    'Topics not ready after %sms: %s' % (timeout_ms, pending))
-            time.sleep(0.1)
+                if remaining > 0:
+                    return
+                pending = {name: 'metadata arrived after deadline' for name in topic_names}
+            if remaining <= 0:
+                break
+            await self._net.sleep(min(0.1, remaining))
+        raise Errors.KafkaTimeoutError(
+            'Topics not ready after %sms: %s' % (timeout_ms, pending))
 
     @staticmethod
     def _topic_not_ready_reason(topic_info):
