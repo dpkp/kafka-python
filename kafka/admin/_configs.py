@@ -235,7 +235,7 @@ class ConfigAdminMixin:
         for resource, describe in zip(config_resources, dynamic_configs):
             missing = {}
             for config_key in describe:
-                if config_key not in resource.configs:
+                if config_key not in (resource.configs or ()):
                     config_value = describe[config_key]['value']
                     if config_value is None:
                         continue
@@ -372,7 +372,8 @@ class ConfigAdminMixin:
         Arguments:
             config_resources: A list of ConfigResource objects. Each resource's
                 ``configs`` should be a list or dict of config keys to reset.
-                (if dict, the values are ignored).
+                (if dict, the values are ignored). Omitting configs or providing
+                an empty list/dict requests a full reset.
 
         Returns:
             dict of {resource_type (str): {resource_name (str): Error/Result}}
