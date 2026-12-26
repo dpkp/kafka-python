@@ -448,6 +448,7 @@ class GroupAdminMixin:
     async def _async_reset_group_offsets(self, group_id, offset_specs, group_coordinator_id=None):
         if not offset_specs:
             return {}
+        offset_specs = dict(offset_specs)
         all_tps = set(offset_specs.keys())
 
         explicit_offsets = {}
