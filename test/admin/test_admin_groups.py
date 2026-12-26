@@ -751,23 +751,33 @@ class TestResetGroupOffsetsMockBroker:
                  p.committed_leader_epoch)
                 for t in req.topics for p in t.partitions})
             return _offset_commit_response([
-                ('topic-a', p, 0) for p in targets])
+                (t.name, p.partition_index, 0)
+                for t in req.topics for p in t.partitions])
+
+        def fetch_handler(api_key, api_version, correlation_id, request_bytes):
+            req = OffsetFetchRequest.decode(
+                request_bytes, version=api_version, header=True)
+            return _offset_fetch_response([
+                (t.name, p, 50, 'meta', 3)
+                for g in req.groups for t in g.topics
+                for p in t.partition_indexes])
+
+        def bounds_handler(api_key, api_version, correlation_id, request_bytes):
+            req = ListOffsetsRequest.decode(
+                request_bytes, version=api_version, header=True)
+            offsets = {-2: 10, -1: 100, 1234: 30}
+            return _list_offsets_response([
+                (t.name, p.partition_index, offsets[p.timestamp], -1, 0)
+                for t in req.topics for p in t.partitions])
 
         results = []
         for _ in range(2):
-            broker.respond(OffsetFetchRequest, _offset_fetch_response([
-                ('topic-a', p, 50, 'meta', 3) for p in targets]))
-            broker.respond(ListOffsetsRequest, _list_offsets_response([
-                ('topic-a', p, 10, -1, 0) for p in targets]))
-            broker.respond(ListOffsetsRequest, _list_offsets_response([
-                ('topic-a', p, 100, -1, 0) for p in targets]))
-            resolved = [
-                ('topic-a', p, expected_offsets[p], -1, 0)
-                for p, target in targets.items()
-                if isinstance(target, (OffsetSpec, OffsetTimestamp))]
-            if resolved:
-                broker.respond(ListOffsetsRequest,
-                               _list_offsets_response(resolved))
+            broker.respond_fn(OffsetFetchRequest, fetch_handler)
+            broker.respond_fn(ListOffsetsRequest, bounds_handler)
+            broker.respond_fn(ListOffsetsRequest, bounds_handler)
+            if any(isinstance(target, (OffsetSpec, OffsetTimestamp))
+                   for target in targets.values()):
+                broker.respond_fn(ListOffsetsRequest, bounds_handler)
             broker.respond_fn(OffsetCommitRequest, commit_handler)
             results.append(admin.reset_group_offsets('g1', specs))
 
