@@ -40,7 +40,7 @@ def test_describe_cluster_fallback_to_metadata(admin):
 
 
 class TestDescribeLogDirsErrors:
-    @pytest.mark.parametrize("broker", [(3, 9), (4, 2)], indirect=True)
+    @pytest.mark.parametrize("broker", [(3, 2), (3, 9), (4, 3)], indirect=True)
     @pytest.mark.parametrize("error_class", [ClusterAuthorizationFailedError, UnknownError])
     def test_top_level_error_raises(self, broker, admin, error_class):
         captured = []
@@ -58,7 +58,7 @@ class TestDescribeLogDirsErrors:
         assert len(captured) == 1
         assert len(captured[0].topics) == 0
 
-    @pytest.mark.parametrize("broker", [(2, 7), (3, 9), (4, 2)], indirect=True)
+    @pytest.mark.parametrize("broker", [(2, 7), (3, 0), (3, 2), (3, 9), (4, 3)], indirect=True)
     def test_success_preserves_directory_and_partition_data(self, broker, admin):
         versions = []
 
@@ -95,7 +95,7 @@ class TestDescribeLogDirsErrors:
         if broker.broker_version == (2, 7):
             assert versions[0] < 3
 
-    @pytest.mark.parametrize("broker", [(2, 7), (3, 9), (4, 2)], indirect=True)
+    @pytest.mark.parametrize("broker", [(2, 7), (3, 0), (3, 2), (3, 9), (4, 3)], indirect=True)
     def test_directory_error_remains_in_result(self, broker, admin):
         directory = DescribeLogDirsResponse.DescribeLogDirsResult
         broker.respond(DescribeLogDirsRequest, DescribeLogDirsResponse(
