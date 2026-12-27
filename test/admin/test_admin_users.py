@@ -287,3 +287,68 @@ class TestDescribeUserScramCredentialsMockBroker:
         admin.describe_user_scram_credentials(['alice', 'bob'])
         request_users = captured['request'].users
         assert [u.name for u in request_users] == ['alice', 'bob']
+
+
+@pytest.mark.parametrize('operation', ['alter', 'describe'])
+class TestScramCredentialErrorMessages:
+    @staticmethod
+    def _call(broker, admin, operation, results):
+        if operation == 'alter':
+            Result = AlterUserScramCredentialsResponse.AlterUserScramCredentialsResult
+            broker.respond(AlterUserScramCredentialsRequest, AlterUserScramCredentialsResponse(
+                throttle_time_ms=0,
+                results=[Result(user=user, error_code=code, error_message=message)
+                         for user, code, message in results]))
+            return admin.alter_user_scram_credentials([
+                UserScramCredentialDeletion(user, ScramMechanism.SCRAM_SHA_256)
+                for user, _code, _message in results])
+        Result = DescribeUserScramCredentialsResponse.DescribeUserScramCredentialsResult
+        CI = Result.CredentialInfo
+        broker.respond(DescribeUserScramCredentialsRequest, DescribeUserScramCredentialsResponse(
+            throttle_time_ms=0, error_code=0, error_message=None,
+            results=[Result(user=user, error_code=code, error_message=message,
+                            credential_infos=([CI(mechanism=1, iterations=4096)]
+                                              if code == 0 else []))
+                     for user, code, message in results]))
+        return admin.describe_user_scram_credentials([user for user, _code, _message in results])
+
+    @staticmethod
+    def _error(result, operation, user):
+        return result[user] if operation == 'alter' else result[user]['error']
+
+    @pytest.mark.parametrize('code,label', [
+        (33, 'UnsupportedSaslMechanismError'),
+        (91, 'ResourceNotFoundError'),
+    ])
+    @pytest.mark.parametrize('message', [None, ''], ids=['null', 'empty'])
+    def test_nonzero_code_with_no_message_is_an_error(self, broker, admin, operation, code, label, message):
+        result = self._call(broker, admin, operation, [('failed-user', code, message)])
+
+        assert self._error(result, operation, 'failed-user') == label
+        if operation == 'describe':
+            assert result['failed-user']['credential_infos'] == []
+
+    def test_broker_error_text_is_preserved(self, broker, admin, operation):
+        result = self._call(broker, admin, operation, [('failed-user', 91, 'broker details')])
+
+        assert self._error(result, operation, 'failed-user') == 'broker details'
+
+    @pytest.mark.parametrize('message', [None, 'ignored success note'])
+    def test_success_is_still_none(self, broker, admin, operation, message):
+        result = self._call(broker, admin, operation, [('ok-user', 0, message)])
+
+        assert self._error(result, operation, 'ok-user') is None
+        if operation == 'describe':
+            assert result['ok-user']['credential_infos'] == [
+                {'mechanism': ScramMechanism.SCRAM_SHA_256, 'iterations': 4096},
+            ]
+
+    @pytest.mark.parametrize('reverse', [False, True])
+    def test_mixed_users_keep_their_own_status(self, broker, admin, operation, reverse):
+        results = [('failed-user', 91, None), ('ok-user', 0, None)]
+        if reverse:
+            results.reverse()
+        result = self._call(broker, admin, operation, results)
+
+        assert self._error(result, operation, 'failed-user') == 'ResourceNotFoundError'
+        assert self._error(result, operation, 'ok-user') is None

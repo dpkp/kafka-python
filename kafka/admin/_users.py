@@ -56,7 +56,10 @@ class UserAdminMixin:
 
         ret = {}
         for result in response.results:
-            ret[result.user] = result.error_message if result.error_code else None
+            error = None
+            if result.error_code:
+                error = result.error_message or Errors.for_code(result.error_code).__name__
+            ret[result.user] = error
         return ret
 
     def alter_user_scram_credentials(self, alterations):
@@ -69,6 +72,8 @@ class UserAdminMixin:
 
         Returns:
             A dict mapping user name -> error message (or None on success).
+            If the broker's error message is absent or empty, use the error
+            class name instead.
         """
         return self._net.run(self._async_alter_user_scram_credentials, alterations)
 
@@ -90,7 +95,8 @@ class UserAdminMixin:
         for result in response.results:
             if result.error_code:
                 ret[result.user] = {
-                    'error': result.error_message,
+                    'error': (result.error_message
+                              or Errors.for_code(result.error_code).__name__),
                     'credential_infos': [],
                 }
             else:
@@ -117,6 +123,8 @@ class UserAdminMixin:
             A dict mapping user name to a dict with keys
             ``'error'`` (None or error message) and ``'credential_infos'``
             (list of {'mechanism': ScramMechanism, 'iterations': int}).
+            If a user-level error message is absent or empty, use the error
+            class name instead.
         """
         return self._net.run(self._async_describe_user_scram_credentials, users)
 
