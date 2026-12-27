@@ -303,8 +303,8 @@ class KafkaAdminClient(
         log.debug("KafkaAdminClient is now closed.")
 
     def _validate_timeout(self, timeout_ms):
-        """Validate the timeout is set or use the configuration default."""
-        return timeout_ms or self.config['request_timeout_ms']
+        """Use the configuration default only when no timeout is supplied."""
+        return self.config['request_timeout_ms'] if timeout_ms is None else timeout_ms
 
     # -- Routing primitives (used by mixins) ----------------------------------
 
