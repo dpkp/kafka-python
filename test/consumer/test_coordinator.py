@@ -2863,6 +2863,10 @@ def test_metadata_growth_triggers_rejoin_end_to_end(net, metrics):
         assert coordinator._subscription.assigned_partitions() == {TopicPartition('t', 0)}
         assert group.generation == 1
 
+        # Finish metadata work queued by the initial join before changing the
+        # broker response; request_update() may complete an in-flight refresh.
+        net.run(client.cluster.refresh_metadata, timeout_ms=5000)
+
         # The topic grows to 2 partitions. Refresh metadata so the coordinator's
         # listener sees the change (the racing metadata update from KAFKA-3949).
         mock_cluster.set_metadata(topics=[_metadata_topic('t', num_partitions=2)])
