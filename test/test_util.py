@@ -14,6 +14,7 @@ from kafka.util import ensure_valid_topic_name
     ('abc/123', pytest.raises(ValueError)),
     ('/abc/123', pytest.raises(ValueError)),
     ('/abc123', pytest.raises(ValueError)),
+    ('events\n', pytest.raises(ValueError)),
     ('name with space', pytest.raises(ValueError)),
     ('name*with*stars', pytest.raises(ValueError)),
     ('name+with+plus', pytest.raises(ValueError)),
