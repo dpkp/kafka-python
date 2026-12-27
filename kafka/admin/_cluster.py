@@ -100,6 +100,9 @@ class ClusterAdminMixin:
             brokers = [broker.node_id for broker in self._manager.cluster.brokers()]
         for node_id in brokers:
             response = await self._manager.send(request, node_id=node_id)
+            error_type = Errors.for_code(response.error_code)
+            if error_type is not Errors.NoError:
+                raise error_type("DescribeLogDirs request failed for broker %s" % node_id)
             responses.append({"broker": node_id, "log_dirs": [result.to_dict() for result in response.results]})
         return responses
 
@@ -116,7 +119,11 @@ class ClusterAdminMixin:
                 If None, query is sent to all brokers. Default: None
 
         Returns:
-            list of dicts, containing per-broker log-dir data
+            list of dicts, containing per-broker log-dir data. Directory-specific
+            errors remain in the log_dirs results.
+
+        Raises:
+            BrokerResponseError: If a broker reports a top-level error.
         """
         topic_partitions = self._get_topic_partitions(topic_partitions)
         return self._net.run(self._async_describe_log_dirs, topic_partitions, brokers)
