@@ -70,7 +70,7 @@ def ensure_valid_topic_name(topic):
         raise ValueError('Topic name cannot be "." or ".."')
     if len(topic) > TOPIC_MAX_LENGTH:
         raise ValueError('Topic name is illegal, it can\'t be longer than {0} characters, topic: "{1}"'.format(TOPIC_MAX_LENGTH, topic))
-    if not TOPIC_LEGAL_CHARS.match(topic):
+    if not TOPIC_LEGAL_CHARS.fullmatch(topic):
         raise ValueError('Topic name "{0}" is illegal, it contains a character other than ASCII alphanumerics, ".", "_" and "-"'.format(topic))
 
 
