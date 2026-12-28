@@ -71,8 +71,8 @@ class Sensor:
         self._last_record_time = time_ms
         with self._lock:  # XXX high volume, might be performance issue
             # increment all the stats
-            for stat in self._stats:
-                stat.record(self._config, value, time_ms)
+            for stat, config in self._stats:
+                stat.record(config, value, time_ms)
             self._check_quotas(time_ms)
         for parent in self._parents:
             parent.record(value, time_ms)
@@ -105,10 +105,11 @@ class Sensor:
         """
         if not compound_stat:
             raise ValueError('compound stat must be non-empty')
-        self._stats.append(compound_stat)
+        config = config or self._config
+        self._stats.append((compound_stat, config))
         for named_measurable in compound_stat.stats():
             metric = KafkaMetric(named_measurable.name, named_measurable.stat,
-                                 config or self._config)
+                                 config)
             self._registry.register_metric(metric)
             self._metrics.append(metric)
 
@@ -126,7 +127,7 @@ class Sensor:
             metric = KafkaMetric(metric_name, stat, config or self._config)
             self._registry.register_metric(metric)
             self._metrics.append(metric)
-            self._stats.append(stat)
+            self._stats.append((stat, metric.config))
 
     def has_expired(self):
         """

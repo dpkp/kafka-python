@@ -288,6 +288,30 @@ def test_remove_metric(metrics):
     assert size == len(metrics.metrics)
 
 
+def test_sensor_respects_per_metric_event_windows(metrics):
+    sensor = metrics.sensor('requests')
+    total = metrics.metric_name('total', 'requests')
+    recent = metrics.metric_name('recent', 'requests')
+    sensor.add(total, Count())
+    sensor.add(recent, Count(), MetricConfig(event_window=1, samples=2))
+
+    for _ in range(3):
+        sensor.record(time_ms=100)
+
+    assert metrics.metrics[total].value(100) == 3
+    assert metrics.metrics[recent].value(100) == 2
+
+
+def test_compound_stat_uses_its_own_config(metrics, mocker):
+    sensor = metrics.sensor('latency')
+    config = MetricConfig(event_window=10)
+    stat = mocker.Mock()
+    stat.stats.return_value = []
+    sensor.add_compound(stat, config)
+    sensor.record(42, time_ms=100)
+    stat.record.assert_called_once_with(config, 42, 100)
+
+
 def test_event_windowing(mocker, time_keeper):
     mocker.patch('time.monotonic', side_effect=time_keeper.time)
 
