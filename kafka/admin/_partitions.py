@@ -98,7 +98,7 @@ class PartitionAdminMixin:
         return self._net.run(self._send_request_to_controller, request, response_errors, raise_errors)
 
     async def _async_get_leader_for_partitions(self, partitions):
-        """Finds ID of the leader node for every given topic partition."""
+        """Find leaders, reporting requested topic metadata errors unchanged."""
         partitions = set(partitions)
         topics = set(tp.topic for tp in partitions)
 
@@ -107,6 +107,11 @@ class PartitionAdminMixin:
         leader2partitions = defaultdict(set)
         valid_partitions = set()
         for topic in metadata.get("topics", ()):
+            if topic["name"] not in topics:
+                continue
+            error_type = Errors.for_code(topic.get("error_code", 0))
+            if error_type is not Errors.NoError:
+                raise error_type(topic["name"])
             for partition in topic.get("partitions", ()):
                 t2p = TopicPartition(topic=topic["name"], partition=partition["partition_index"])
                 if t2p in partitions:

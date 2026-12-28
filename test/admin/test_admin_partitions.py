@@ -5,6 +5,8 @@ import pytest
 from kafka.admin import OffsetSpec, KafkaAdminClient
 from kafka.errors import (
     InvalidPartitionsError,
+    InvalidTopicError,
+    TopicAuthorizationFailedError,
     NotLeaderForPartitionError,
     UnknownTopicOrPartitionError,
     IncompatibleBrokerVersion,
@@ -835,3 +837,44 @@ class TestDeleteRecordsMockBroker:
                 admin.delete_records({TopicPartition('topic-a', 0): 100})
         finally:
             admin.close()
+
+
+class TestLeaderMetadataTopicErrors:
+    @pytest.mark.parametrize("broker", [(3, 9), (4, 3)], indirect=True)
+    @pytest.mark.parametrize("operation", ["offsets", "producers", "delete"])
+    @pytest.mark.parametrize("error_class", [
+        TopicAuthorizationFailedError, InvalidTopicError, UnknownTopicOrPartitionError,
+    ])
+    def test_broker_topic_error_is_preserved(self, broker, admin, operation, error_class):
+        topic_name = 'invalid topic' if error_class is InvalidTopicError else 'denied-topic'
+        topic = MetadataResponse.MetadataResponseTopic
+        broker.set_metadata(topics=[topic(
+            error_code=error_class.errno, name=topic_name,
+            is_internal=False, partitions=[])])
+        partition = TopicPartition(topic_name, 0)
+        with pytest.raises(error_class, match=topic_name):
+            if operation == 'offsets':
+                admin.list_partition_offsets({partition: OffsetSpec.EARLIEST})
+            elif operation == 'producers':
+                admin.describe_producers([partition])
+            else:
+                admin.delete_records({partition: 0})
+
+
+    @pytest.mark.parametrize("broker", [(3, 9), (4, 3)], indirect=True)
+    def test_unrequested_topic_error_does_not_hide_routing(self, broker, admin):
+        _set_metadata_for_topic(broker, 'known-topic', num_partitions=1)
+        topic = MetadataResponse.MetadataResponseTopic
+        broker.set_metadata(topics=list(broker._metadata_response.topics) + [topic(
+            error_code=TopicAuthorizationFailedError.errno,
+            name='other-topic', is_internal=False, partitions=[])])
+        partition = TopicPartition('known-topic', 0)
+        result = admin._net.run(admin._async_get_leader_for_partitions, [partition])
+        assert result == {0: {partition}}
+
+    @pytest.mark.parametrize("broker", [(3, 9), (4, 3)], indirect=True)
+    def test_missing_partition_without_topic_error_still_raises(self, broker, admin):
+        _set_metadata_for_topic(broker, 'known-topic', num_partitions=1)
+        with pytest.raises(UnknownTopicOrPartitionError, match='known-topic'):
+            admin._net.run(admin._async_get_leader_for_partitions,
+                           [TopicPartition('known-topic', 99)])
