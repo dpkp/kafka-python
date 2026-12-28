@@ -33,8 +33,8 @@ class ClusterAdminMixin:
 
     async def _get_cluster_metadata(self, topics):
         """topics = [] for no topics, None for all. Items may be topic-name
-        strings or :class:`uuid.UUID` topic ids (KIP-516, requires broker
-        >= 2.8 / MetadataRequest v12+)."""
+        strings or :class:`uuid.UUID` topic ids (KIP-516, requires
+        MetadataRequest v12+)."""
         _Topic = MetadataRequest.MetadataRequestTopic
         if topics is None:
             request_topics = None
@@ -49,6 +49,7 @@ class ClusterAdminMixin:
             allow_auto_topic_creation=False,
             include_cluster_authorized_operations=True,
             include_topic_authorized_operations=True,
+            min_version=12 if any(t.topic_id is not None for t in (request_topics or ())) else 0,
         )
         response = await self._manager.send(request)
         metadata = response.to_dict()

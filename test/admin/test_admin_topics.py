@@ -3,7 +3,7 @@ import uuid
 import pytest
 
 from kafka.admin import KafkaAdminClient, NewTopic, NewPartitions
-from kafka.errors import KafkaTimeoutError, UnknownTopicOrPartitionError
+from kafka.errors import IncompatibleBrokerVersion, KafkaTimeoutError, UnknownTopicOrPartitionError
 from kafka.protocol.admin import (
     CreateTopicsRequest,
     CreateTopicsResponse,
@@ -342,3 +342,80 @@ class TestTopicIdAdmin:
         assert captured['version'] >= 7
         # to_dict() stringifies the UUID; compare via uuid.UUID round-trip.
         assert uuid.UUID(result['topics'][0]['topic_id']) == u
+
+
+@pytest.fixture
+def topic_id_admin(broker):
+    client = KafkaAdminClient(
+        kafka_client=broker.client_factory(),
+        bootstrap_servers='%s:%d' % (broker.host, broker.port),
+        request_timeout_ms=250,
+        default_api_timeout_ms=1000,
+    )
+    try:
+        yield client
+    finally:
+        client.close()
+
+
+class TestTopicIdVersionGuards:
+    @staticmethod
+    def _capture(broker, request_class):
+        captured = []
+
+        def handler(api_key, api_version, correlation_id, request_bytes):
+            request = request_class.decode(request_bytes, version=api_version, header=True)
+            captured.append((api_version, request))
+            if request_class is MetadataRequest:
+                return MetadataResponse(brokers=[], cluster_id='test-cluster',
+                                        controller_id=0, topics=[])
+            return DeleteTopicsResponse(responses=[])
+
+        broker.respond_fn(request_class, handler)
+        return captured
+
+    @pytest.mark.parametrize("broker", [(2, 7), (2, 8), (3, 0)], indirect=True)
+    @pytest.mark.parametrize("topic_id", [uuid.UUID(int=0), uuid.UUID(int=1234)])
+    def test_describe_ids_require_metadata_v12(self, broker, topic_id_admin, topic_id):
+        captured = self._capture(broker, MetadataRequest)
+        topics = [topic_id]
+        with pytest.raises(IncompatibleBrokerVersion):
+            topic_id_admin.describe_topics(topics)
+        assert captured == []
+
+    @pytest.mark.parametrize("broker", [(2, 7)], indirect=True)
+    @pytest.mark.parametrize("topic_id", [uuid.UUID(int=0), uuid.UUID(int=1234)])
+    def test_delete_ids_require_v6(self, broker, topic_id_admin, topic_id):
+        captured = self._capture(broker, DeleteTopicsRequest)
+        topics = [topic_id]
+        with pytest.raises(IncompatibleBrokerVersion):
+            topic_id_admin.delete_topics(topics)
+        assert captured == []
+
+    @pytest.mark.parametrize("broker", [(2, 7), (2, 8), (3, 0), (3, 1)], indirect=True)
+    @pytest.mark.parametrize("method,request_class", [
+        ('describe_topics', MetadataRequest), ('delete_topics', DeleteTopicsRequest),
+    ])
+    def test_named_topics_keep_legacy_versions(self, broker, topic_id_admin, method, request_class):
+        captured = self._capture(broker, request_class)
+        getattr(topic_id_admin, method)(['by-name'])
+        version, request = captured[0]
+        if request_class is DeleteTopicsRequest and version <= 5:
+            assert list(request.topic_names) == ['by-name']
+        else:
+            assert [topic.name for topic in request.topics] == ['by-name']
+
+    @pytest.mark.parametrize("broker", [(3, 1), (3, 9), (4, 2)], indirect=True)
+    @pytest.mark.parametrize("method,request_class,minimum", [
+        ('describe_topics', MetadataRequest, 12), ('delete_topics', DeleteTopicsRequest, 6),
+    ])
+    def test_ids_reach_supported_wire_versions(self, broker, topic_id_admin,
+                                              method, request_class, minimum):
+        captured = self._capture(broker, request_class)
+        topic_id = uuid.UUID(int=1234)
+        topics = [topic_id]
+        getattr(topic_id_admin, method)(topics)
+        version, request = captured[0]
+        assert version >= minimum
+        assert request.topics[-1].topic_id == topic_id
+        assert request.topics[-1].name is None
