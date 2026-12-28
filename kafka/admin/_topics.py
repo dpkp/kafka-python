@@ -41,8 +41,8 @@ class TopicAdminMixin:
         Keyword Arguments:
             topics (list, optional): A list of topic names or
                 :class:`uuid.UUID` topic ids (KIP-516). Strings and UUIDs may
-                be mixed. Describing by id requires broker >= 2.8
-                (MetadataRequest v12+); name-based describe works on any
+                be mixed. Describing by id requires
+                MetadataRequest v12+; name-based describe works on any
                 broker. If None, metadata for all topics is retrieved.
 
         Returns:
@@ -233,6 +233,7 @@ class TopicAdminMixin:
 
         Arguments:
             topics ([str]): A list of topic name strings or uuid.UUID ids.
+                UUID ids require DeleteTopicsRequest v6+.
 
         Keyword Arguments:
             timeout_ms (numeric, optional): Milliseconds to wait for topics to be deleted
@@ -244,10 +245,13 @@ class TopicAdminMixin:
         """
         timeout_ms = self._validate_timeout(timeout_ms)
         _Topic = DeleteTopicsRequest.DeleteTopicState
+        request_topics = [_Topic(topic_id=topic) if isinstance(topic, uuid.UUID) else _Topic(name=topic)
+                          for topic in topics]
+        has_topic_ids = any(topic.topic_id is not None for topic in request_topics)
         request = DeleteTopicsRequest(
-            topics=[_Topic(topic_id=topic) if isinstance(topic, uuid.UUID) else _Topic(name=topic)
-                    for topic in topics],
-            timeout_ms=timeout_ms)
+            topics=request_topics,
+            timeout_ms=timeout_ms,
+            min_version=6 if has_topic_ids else 0)
         def response_errors(r):
             for response in r.responses:
                 yield Errors.for_code(response.error_code)
