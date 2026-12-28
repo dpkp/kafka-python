@@ -118,7 +118,7 @@ class GroupAdminMixin:
     def _list_groups_request(states_filter=None, types_filter=None):
         kwargs = {'min_version': 0}
         if states_filter:
-            kwargs['states_filter'] = [GroupState.value_for(s) for s in states_filter]
+            kwargs['states_filter'] = [GroupState.build_from(s).value for s in states_filter]
             kwargs['min_version'] = 4
         if types_filter:
             kwargs['types_filter'] = [GroupType.value_for(t) for t in types_filter]

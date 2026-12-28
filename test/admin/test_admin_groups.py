@@ -472,6 +472,37 @@ class TestListGroupsMockBroker:
         assert captured['version'] >= 4
         assert list(captured['request'].states_filter) == ['Stable', 'Empty']
 
+    @pytest.mark.parametrize("state", [state.value for state in GroupState])
+    def test_raw_state_filters_propagate(self, broker, admin, state):
+        captured = {}
+        broker.respond_fn(ListGroupsRequest, _capture_list_groups(captured))
+        assert admin.list_groups(states_filter=[state]) == []
+        assert captured['version'] >= 4
+        assert list(captured['request'].states_filter) == [state]
+
+    @pytest.mark.parametrize("state", [
+        GroupState.PREPARING_REBALANCE,
+        GroupState.COMPLETING_REBALANCE,
+        'preparing_rebalance',
+        'completing_rebalance',
+        'PREPARING_REBALANCE',
+        'COMPLETING_REBALANCE',
+        'preparing-rebalance',
+        'completing-rebalance',
+    ])
+    def test_rebalance_state_aliases(self, broker, admin, state):
+        captured = {}
+        broker.respond_fn(ListGroupsRequest, _capture_list_groups(captured))
+        assert admin.list_groups(states_filter=[state]) == []
+        expected = ('CompletingRebalance' if 'completing' in str(state).lower()
+                    else 'PreparingRebalance')
+        assert list(captured['request'].states_filter) == [expected]
+
+    @pytest.mark.parametrize("state", ['not-a-state', 123])
+    def test_invalid_state_filter_rejected(self, admin, state):
+        with pytest.raises(ValueError):
+            admin.list_groups(states_filter=[state])
+
     def test_types_filter_propagates(self, broker, admin):
         captured = {}
         broker.respond_fn(ListGroupsRequest, _capture_list_groups(captured))
