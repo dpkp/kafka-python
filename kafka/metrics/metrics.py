@@ -142,6 +142,9 @@ class Metrics:
         with self._lock:
             sensor = self.get_sensor(name)
             if not sensor:
+                # Keep the sensor and the child index on the same parent list.
+                if parents:
+                    parents = list(parents)
                 sensor = Sensor(self, name, parents, config or self.config,
                                 inactive_sensor_expiration_time_seconds)
                 self._sensors[name] = sensor
@@ -169,6 +172,13 @@ class Metrics:
                 with sensor._lock:
                     val = self._sensors.pop(name, None)
                     if val and val == sensor:
+                        # A parent being removed recursively has already popped its list.
+                        for parent in sensor._parents:
+                            children = self._children_sensors.get(parent)
+                            if children is not None:
+                                children.remove(sensor)
+                                if not children:
+                                    del self._children_sensors[parent]
                         for metric in sensor.metrics:
                             self.remove_metric(metric.metric_name)
                         logger.debug('Removed sensor with name %s', name)
