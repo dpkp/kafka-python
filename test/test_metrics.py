@@ -188,12 +188,14 @@ def test_remove_sensor(metrics):
     assert metrics.metrics.get(metrics.metric_name('test.parent1.count', 'grp1')) is None
     assert metrics.get_sensor('test.child1') is None
     assert metrics._children_sensors.get(sensor) is None
+    assert metrics._children_sensors[parent2] == [child2]
     assert metrics.metrics.get(metrics.metric_name('test.child1.count', 'grp1')) is None
 
     sensor = metrics.get_sensor('test.gchild2')
     assert sensor is not None
     metrics.remove_sensor('test.gchild2')
     assert metrics.get_sensor('test.gchild2') is None
+    assert child2 not in metrics._children_sensors
     assert metrics._children_sensors.get(sensor) is None
     assert metrics.metrics.get(metrics.metric_name('test.gchild2.count', 'grp1')) is None
 
@@ -212,6 +214,27 @@ def test_remove_sensor(metrics):
     assert metrics.metrics.get(metrics.metric_name('test.parent2.count', 'grp1')) is None
 
     assert size == len(metrics.metrics)
+
+
+def test_removing_parent_keeps_reused_sensor_name(metrics):
+    first = metrics.sensor('first')
+    second = metrics.sensor('second')
+    parents = [first, second]
+    metrics.sensor('child', parents=parents)
+    parents.clear()  # The caller can reuse the list after registration.
+    sibling = metrics.sensor('sibling', parents=[second])
+
+    # Removing first also removes the shared child, freeing its name.
+    metrics.remove_sensor('first')
+    replacement = metrics.sensor('child')
+    count = metrics.metric_name('child.count', 'grp')
+    replacement.add(count, Count())
+    metrics.remove_sensor('second')
+
+    assert metrics.get_sensor(sibling.name) is None
+    assert metrics.get_sensor('child') is replacement
+    replacement.record()
+    assert metrics.metrics[count].value() == 1.0
 
 
 def test_remove_inactive_metrics(mocker, time_keeper, metrics):
