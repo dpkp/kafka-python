@@ -97,6 +97,15 @@ class TestKafkaTCPProxyRegistry:
         with pytest.raises(ValueError, match='scheme'):
             KafkaTCPProxy(net, '')
 
+    @pytest.mark.parametrize('proxy_url', [
+        'my_user:hunter2@proxy:1080',  # no scheme
+        'socks5://my_user:hunter2@[proxy:1080',  # not parseable
+    ])
+    def test_invalid_url_error_hides_password(self, net, proxy_url):
+        with pytest.raises(ValueError, match='proxy_url') as exc_info:
+            KafkaTCPProxy(net, proxy_url)
+        assert 'hunter2' not in str(exc_info.value)
+
     def test_kafka_net_import_registers_socks5(self):
         # Importing kafka.net must register Socks5ProxyProtocol. Regression guard
         # against accidentally dropping the import from kafka/net/__init__.py.

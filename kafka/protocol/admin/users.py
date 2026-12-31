@@ -1,7 +1,9 @@
 from ..api_message import ApiMessage
 
 
-class AlterUserScramCredentialsRequest(ApiMessage): pass
+class AlterUserScramCredentialsRequest(ApiMessage):
+    _sensitive = True
+
 class AlterUserScramCredentialsResponse(ApiMessage): pass
 
 class DescribeUserScramCredentialsRequest(ApiMessage): pass

@@ -242,8 +242,13 @@ class KafkaAdminClient(
         'net': None,
     }
 
+    # Passwords, and proxy urls because they can contain one
+    _REDACTED_CONFIGS = frozenset(['ssl_password', 'sasl_plain_password', 'proxy_url', 'socks5_proxy'])
+
     def __init__(self, **configs):
-        log.debug("Starting KafkaAdminClient with configuration: %s", configs)
+        log.debug("Starting KafkaAdminClient with configuration: %s",
+                  {key: '<redacted>' if key in self._REDACTED_CONFIGS and value is not None else value
+                   for key, value in configs.items()})
         extra_configs = set(configs).difference(self.DEFAULT_CONFIG)
         if extra_configs:
             raise KafkaConfigurationError("Unrecognized configs: {}".format(extra_configs))

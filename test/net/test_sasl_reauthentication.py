@@ -75,6 +75,15 @@ def _bootstrap_and_open(manager, broker, lifetime_ms=0, auth_error_code=0):
 
 
 class TestSaslReauthentication:
+    def test_password_not_logged(self, sasl_manager, sasl_broker, caplog):
+        sasl_manager.config['sasl_plain_password'] = 'hunter2'
+        with caplog.at_level('DEBUG', logger='kafka'):
+            conn = _bootstrap_and_open(sasl_manager, sasl_broker)
+
+        assert conn.connected
+        assert 'SaslAuthenticateRequest' in caplog.text
+        assert 'hunter2' not in caplog.text
+
     def test_no_lifetime_does_not_schedule_reauth(self, sasl_manager, sasl_broker):
         conn = _bootstrap_and_open(sasl_manager, sasl_broker, lifetime_ms=0)
 
