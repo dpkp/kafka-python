@@ -4,6 +4,9 @@ import pytest
 
 from kafka.errors import KafkaProtocolError, CorrelationIdError, InvalidReceiveError
 from kafka.protocol.parser import KafkaProtocol
+from kafka.protocol.admin import (
+    AlterConfigsRequest, AlterUserScramCredentialsRequest, IncrementalAlterConfigsRequest,
+)
 from kafka.protocol.metadata import (
     ApiVersionsRequest, ApiVersionsResponse,
     FindCoordinatorRequest, FindCoordinatorResponse,
@@ -17,6 +20,7 @@ from kafka.protocol.consumer import (
     OffsetCommitRequest, OffsetCommitResponse,
     OffsetFetchRequest, OffsetFetchResponse
 )
+from kafka.protocol.sasl import SaslAuthenticateRequest, SaslBytesRequest
 
 OffsetCommitResponseTopic = OffsetCommitResponse.OffsetCommitResponseTopic
 
@@ -305,3 +309,26 @@ def test_validate_frame_size_bounds(nbytes, valid):
     else:
         with pytest.raises(InvalidReceiveError):
             parser._validate_frame_size(nbytes)
+
+
+@pytest.mark.parametrize('request_class, args', [
+    (SaslAuthenticateRequest, (b'hunter2',)),
+    (SaslBytesRequest, (b'hunter2',)),
+    (AlterUserScramCredentialsRequest, ([], [('bob', 1, 4096, b'salt', b'hunter2')])),
+    (AlterConfigsRequest, ([(2, 'foo', [('sasl.jaas.config', 'hunter2')])], False)),
+    (IncrementalAlterConfigsRequest, ([(2, 'foo', [('sasl.jaas.config', 0, 'hunter2')])], False)),
+])
+def test_sensitive_request_not_logged(request_class, args, caplog):
+    parser = KafkaProtocol(client_id='foo')
+    request = request_class(*args)
+    if request.API_VERSION is None:
+        request.API_VERSION = 0
+    with caplog.at_level('DEBUG', logger='kafka.protocol.parser'):
+        parser.send_request(request)
+        assert b'hunter2' in parser.send_bytes()
+        assert 'hunter2' not in caplog.text
+        assert 'hunter2' not in repr(request)
+
+        # Later requests are logged in full again
+        parser.send_request(ApiVersionsRequest[0]())
+        assert repr(parser.send_bytes()) in caplog.text

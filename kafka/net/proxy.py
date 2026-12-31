@@ -38,12 +38,13 @@ class KafkaTCPProxy:
     def __new__(cls, net, proxy_url):
         if proxy_url is None:
             return super().__new__(cls)
+        # Keep the url itself out of errors: it can contain a password
         try:
             parsed = urlparse(proxy_url)
         except Exception:
-            raise ValueError('Unable to parse proxy_url: %s' % (proxy_url,))
+            raise ValueError('Unable to parse proxy_url')
         if not parsed.scheme:
-            raise ValueError('proxy_url requires scheme:// (%s)' % (proxy_url,))
+            raise ValueError('proxy_url requires scheme://')
         try:
             klass = KafkaTCPProxy._registry[parsed.scheme]
         except KeyError:

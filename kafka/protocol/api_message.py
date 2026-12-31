@@ -64,6 +64,9 @@ class ApiMessageData(VersionSubscriptable, JsonSchemaData):
 
 class ApiMessage(DataContainer, metaclass=ApiMessageData, init=False):
     __slots__ = ('_header', '_min_version', '_max_version')
+    # True for requests that carry secrets: keeps their contents out of repr()
+    # and out of the debug log.
+    _sensitive = False
 
     def __init_subclass__(cls, **kw):
         super().__init_subclass__(**kw)
@@ -92,6 +95,11 @@ class ApiMessage(DataContainer, metaclass=ApiMessageData, init=False):
         self._min_version = kwargs.pop('min_version', None)
         self._max_version = kwargs.pop('max_version', None)
         super().__init__(*args, **kwargs)
+
+    def __repr__(self):
+        if self._sensitive:
+            return '%s(version=%s, <redacted>)' % (self.__class__.__name__, self._version)
+        return super().__repr__()
 
     @classproperty
     def name(cls): # pylint: disable=E0213

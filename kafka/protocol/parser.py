@@ -33,6 +33,7 @@ class KafkaProtocol:
         self._receiving = False
         self.in_flight_requests = collections.deque()
         self.bytes_to_send = []
+        self._sensitive_to_send = False
 
     def _next_correlation_id(self):
         self._correlation_id = (self._correlation_id + 1) % 2**31
@@ -60,6 +61,8 @@ class KafkaProtocol:
         request.with_header(correlation_id=correlation_id, client_id=self._client_id)
         data = request.encode(framed=True, header=True)
         self.bytes_to_send.append(data)
+        if getattr(request, '_sensitive', False):
+            self._sensitive_to_send = True
         if request.expect_response():
             self.in_flight_requests.append(request.header)
         return correlation_id
@@ -77,7 +80,11 @@ class KafkaProtocol:
         else:
             data = b''.join(self.bytes_to_send)
             self.bytes_to_send = []
-        log.debug('%s Send: %r', self._ident, data)
+        if self._sensitive_to_send:
+            log.debug('%s Send: <%d bytes redacted>', self._ident, len(data))
+            self._sensitive_to_send = False
+        else:
+            log.debug('%s Send: %r', self._ident, data)
         return data
 
     def receive_bytes(self, data):

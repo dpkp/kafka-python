@@ -6,13 +6,16 @@ from .api_message import ApiMessage
 class SaslHandshakeRequest(ApiMessage): pass
 class SaslHandshakeResponse(ApiMessage): pass
 
-class SaslAuthenticateRequest(ApiMessage): pass
+class SaslAuthenticateRequest(ApiMessage):
+    _sensitive = True
+
 class SaslAuthenticateResponse(ApiMessage): pass
 
 
 class SaslBytesRequest:
     """Request for raw SASL v0 exchange -- length-prefixed raw bytes."""
     API_VERSION = 0
+    _sensitive = True
 
     def __init__(self, data):
         self._data = data
