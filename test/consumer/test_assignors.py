@@ -82,6 +82,30 @@ def test_assignor_range(mocker):
         assert ret[member].encode() == expected[member].encode()
 
 
+def test_assignor_range_interleaved_static_and_dynamic_members(mocker):
+    assignor = RangePartitionAssignor
+    members = [
+        JoinGroupResponse.JoinGroupResponseMember(
+            member_id=member_id, group_instance_id=instance_id, metadata=assignor.metadata(topics))
+        for member_id, instance_id, topics in [
+            ('C0', 'b', {'t0', 't1'}),
+            ('C3', None, {'t0'}),
+            ('C2', 'a', {'t0'}),
+            ('C1', None, {'t0', 't1'}),
+        ]
+    ]
+    partitions = {'t0': set(range(7)), 't1': set(range(3))}
+    cluster = create_cluster(mocker, set(partitions), topic_partitions_lambda=partitions.get)
+
+    expected = {
+        'C2': ConsumerProtocolAssignment(assignor.version, [('t0', [0, 1])], b''),
+        'C0': ConsumerProtocolAssignment(assignor.version, [('t0', [2, 3]), ('t1', [0, 1])], b''),
+        'C1': ConsumerProtocolAssignment(assignor.version, [('t0', [4, 5]), ('t1', [2])], b''),
+        'C3': ConsumerProtocolAssignment(assignor.version, [('t0', [6])], b''),
+    }
+    assert_assignment(assignor.assign(cluster, members), expected)
+
+
 def make_member_metadata(subscriptions):
     return [
         JoinGroupResponse.JoinGroupResponseMember(

@@ -1,5 +1,4 @@
 import collections
-import itertools
 import logging
 
 from kafka.coordinator.assignors.abstract import (
@@ -41,17 +40,14 @@ class RangePartitionAssignor(AbstractPartitionAssignor):
         # construct {member_id: {topic: [partition, ...]}}
         assignment = collections.defaultdict(dict)
 
-        for topic in consumers_per_topic:
-            # group by static members (True) v dynamic members (False)
-            grouped = {k: list(g) for k, g in itertools.groupby(consumers_per_topic[topic], key=lambda ids: ids[0] is not None)}
-            consumers_per_topic[topic] = sorted(grouped.get(True, [])) + sorted(grouped.get(False, [])) # sorted static members first, then sorted dynamic
-
         for topic, consumers_for_topic in consumers_per_topic.items():
             partitions = cluster.partitions_for_topic(topic)
             if partitions is None:
                 log.warning('No partition metadata for topic %s', topic)
                 continue
             partitions = sorted(partitions)
+            # Sort static members by instance ID before dynamic members by member ID.
+            consumers_for_topic.sort(key=lambda ids: (ids[0] is None, ids))
 
             partitions_per_consumer = len(partitions) // len(consumers_for_topic)
             consumers_with_extra = len(partitions) % len(consumers_for_topic)
